@@ -111,7 +111,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		return 0, err
 	}
 	if unmerged != "" {
-		return 0, sys.Fail("intent", "git_conflict", "conflicting paths: "+strings.ReplaceAll(strings.TrimSuffix(unmerged, "\x00"), "\x00", ", ")+"; resolve conflicts without carrying approval; use kogen intent refine "+slug+" <full-current-sha256> <correction-file> or kogen intent shape "+slug+" <request-file>", 1)
+		return 0, sys.Fail("intent", "git_conflict", "conflicting paths: "+strings.ReplaceAll(strings.TrimSuffix(unmerged, "\x00"), "\x00", ", ")+"; resolve conflicts without carrying approval; use kogen intent shape "+slug+" <correction-file> --revise <full-current-sha256> or kogen intent shape "+slug+" <request-file>", 1)
 	}
 	cfg, err := project.LoadConfig(root)
 	if err != nil {
@@ -159,7 +159,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		return 0, err
 	}
 	if approval != nil && approval.Base != "" && approval.Base != repo.Head() && approval.SHA256 != before {
-		return 0, sys.Fail("intent", "changed_since_approval", "package changed on the new base; use kogen intent refine "+slug+" "+before+" <correction-file> or kogen intent shape "+slug+" <request-file>", 1)
+		return 0, sys.Fail("intent", "changed_since_approval", "package changed on the new base; use kogen intent shape "+slug+" <correction-file> --revise "+before+" or kogen intent shape "+slug+" <request-file>", 1)
 	}
 	if prefix != "" && !strings.HasPrefix(before, prefix) {
 		return 0, approveMismatch(slug, before, prefix)
@@ -215,7 +215,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	}
 
 	if approval != nil && approval.Base != "" && approval.Base != ready.Head && approval.SHA256 != sha {
-		return 0, sys.Fail("intent", "changed_since_approval", "package changed on the new base; use kogen intent refine "+slug+" "+sha+" <correction-file> or kogen intent shape "+slug+" <request-file>", 1)
+		return 0, sys.Fail("intent", "changed_since_approval", "package changed on the new base; use kogen intent shape "+slug+" <correction-file> --revise "+sha+" or kogen intent shape "+slug+" <request-file>", 1)
 	}
 	moved := approval != nil && approval.Base != "" && approval.Base != ready.Head && approval.SHA256 == sha
 	if moved {
@@ -232,7 +232,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	}
 	if moved && ready.AcceptanceExit == 0 {
 		approveCard(s, slug, sha, approver, ready, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), unresolvedLines(root, slug)...)
-		return 0, sys.Fail("intent", "not_ready", "scenarios already pass on the new base; correct the obsolete contract with kogen intent refine "+slug+" "+sha+" <correction-file>", 1)
+		return 0, sys.Fail("intent", "not_ready", "scenarios already pass on the new base; correct the obsolete contract with kogen intent shape "+slug+" <correction-file> --revise "+sha+"", 1)
 	}
 	if prefix == "" {
 		if approval != nil && !moved {

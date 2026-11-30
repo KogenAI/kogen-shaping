@@ -1,0 +1,67 @@
+package shape
+
+import (
+ "bytes"
+ "encoding/json"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "strings"
+ "testing"
+
+ "github.com/KogenAI/kogen-coordinator/project"
+ "github.com/KogenAI/kogen-loop/sys"
+)
+
+// The last changed-package guard is shadowed by the pre-readiness guard in a
+// stable checkout. Evaluate its actual diagnostic expression independently,
+// rather than mutating readiness or the approval implementation to reach it.
+func revisionAdviceFinal(slug, sha string) error {
+ return REVISION_ADVICE_FINAL_EXPRESSION
+}
+
+func TestRevisionAdviceObservation(t *testing.T) {
+ observations := map[string]any{}
+ for _, mode := range []string{"conflict", "before", "after", "passing"} {
+  f := newApproveFx(t)
+  if mode == "after" {
+   sha := f.sha()
+   e, ok := sys.AsError(revisionAdviceFinal(approveSlug, sha))
+   if !ok { t.Fatal("final diagnostic is not a structured error") }
+   observations[mode] = map[string]any{"detail":e.Detail,"class":e.Class,"reason":e.Reason,"exit":e.Exit,"sha":sha}
+   continue
+  }
+  if exit, _, err := f.approve(ApproveInput{Hash:f.sha()}); err != nil || exit != 0 { t.Fatalf("initial approval: %d %v",exit,err) }
+  marker := f.read(".kogen/local/approvals/fixture.json")
+  old := strings.TrimSpace(f.git("rev-parse","HEAD"))
+  if mode == "conflict" {
+   blob := strings.TrimSpace(f.git("rev-parse","HEAD:app.txt"))
+   cmd := exec.Command("git","update-index","--index-info")
+   cmd.Dir, cmd.Env = f.Root, f.Env
+   cmd.Stdin = strings.NewReader("0 "+strings.Repeat("0",40)+"\tapp.txt\n100644 "+blob+" 1\tapp.txt\n100644 "+blob+" 2\tapp.txt\n100644 "+blob+" 3\tapp.txt\n")
+   if out,err := cmd.CombinedOutput(); err != nil { t.Fatalf("unmerged index: %v %s",err,out) }
+  } else if mode == "before" {
+   f.write(project.IntentMDPath(approveSlug),approveIntentMD+"\nChanged contract.\n")
+   f.git("commit","--allow-empty","-qm","new base")
+  } else {
+   f.write("app.txt","green\n")
+   f.git("add","app.txt")
+   f.git("commit","-qm","already implemented")
+  }
+  head := strings.TrimSpace(f.git("rev-parse","HEAD"))
+  sha := f.sha()
+  index,err := os.ReadFile(filepath.Join(f.Root,".git/index")); if err != nil { t.Fatal(err) }
+  runs := f.runs()
+  exit,out,err := f.approve(ApproveInput{})
+  e,ok := sys.AsError(err); if !ok { t.Fatalf("%s: expected structured refusal, exit %d, err %v, output %s",mode,exit,err,out) }
+  if got := f.read(".kogen/local/approvals/fixture.json"); got != marker { t.Fatalf("%s: prior approval changed",mode) }
+  if strings.TrimSpace(f.git("rev-parse","HEAD")) != head { t.Fatalf("%s: HEAD changed",mode) }
+  after,_ := os.ReadFile(filepath.Join(f.Root,".git/index")); if !bytes.Equal(index,after) { t.Fatalf("%s: index changed",mode) }
+  if mode != "passing" && f.runs() != runs { t.Fatalf("%s: refusal ran readiness",mode) }
+  if mode == "passing" && (!strings.Contains(out,"passes now") || !strings.Contains(out,"SHA-256: "+sha) || !strings.Contains(out,old) || !strings.Contains(out,head)) { t.Fatalf("missing moved-base review card: %s",out) }
+  if mode != "passing" && out != "" { t.Fatalf("%s: unexpected card %s",mode,out) }
+  observations[mode] = map[string]any{"detail":e.Detail,"class":e.Class,"reason":e.Reason,"exit":exit,"sha":sha}
+ }
+ b,err := json.Marshal(observations); if err != nil { t.Fatal(err) }
+ if err := os.WriteFile(os.Getenv("REVISION_ADVICE_OUT"),b,0600); err != nil { t.Fatal(err) }
+}

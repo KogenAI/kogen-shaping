@@ -1,13 +1,18 @@
 package shape
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1007,17 +1012,146 @@ func TestApprovalMovedBase(t *testing.T) {
 		t.Fatalf("reapproval %d %v", exit, err)
 	}
 }
+func TestApprovalRecoveryAdvice(t *testing.T) {
+	for _, mode := range []string{"conflict", "before"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newApproveFx(t)
+			if exit, _, err := f.approve(ApproveInput{Hash: f.sha()}); err != nil || exit != 0 {
+				t.Fatalf("initial %d %v", exit, err)
+			}
+			marker := f.read(".kogen/local/approvals/fixture.json")
+			if mode == "conflict" {
+				blob := strings.TrimSpace(f.git("rev-parse", "HEAD:app.txt"))
+				cmd := exec.Command("git", "update-index", "--index-info")
+				cmd.Dir, cmd.Env = f.Root, f.Env
+				cmd.Stdin = strings.NewReader("0 " + strings.Repeat("0", 40) + "\tapp.txt\n100644 " + blob + " 1\tapp.txt\n100644 " + blob + " 2\tapp.txt\n100644 " + blob + " 3\tapp.txt\n")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("unmerged index: %v %s", err, out)
+				}
+			} else {
+				f.git("commit", "--allow-empty", "-qm", "new base")
+				f.write(project.IntentMDPath(approveSlug), approveIntentMD+"\nChanged contract.\n")
+			}
+			head := f.git("rev-parse", "HEAD")
+			index, err := os.ReadFile(filepath.Join(f.Root, ".git/index"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runs := f.runs()
+			sha := f.sha()
+			exit, out, err := f.approve(ApproveInput{})
+			reason, detail := "changed_since_approval", "package changed on the new base; use kogen intent shape fixture <correction-file> --revise "+sha+" or kogen intent shape fixture <request-file>"
+			if mode == "conflict" {
+				reason, detail = "git_conflict", "conflicting paths: app.txt, app.txt, app.txt; resolve conflicts without carrying approval; use kogen intent shape fixture <correction-file> --revise <full-current-sha256> or kogen intent shape fixture <request-file>"
+			}
+			approveWantError(t, err, "intent", reason, detail, 1)
+			after, err := os.ReadFile(filepath.Join(f.Root, ".git/index"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if exit != 1 || out != "" || f.runs() != runs || f.read(".kogen/local/approvals/fixture.json") != marker || f.git("rev-parse", "HEAD") != head || !bytes.Equal(index, after) {
+				t.Fatal("refusal changed repository or ran readiness")
+			}
+		})
+	}
+}
+
+// The final guard is shadowed by the earlier guard on a stable checkout.
+// Evaluate its actual source expression with the final digest rather than altering control flow.
+func TestApprovalFinalRecoveryAdvice(t *testing.T) {
+	f := newApproveFx(t)
+	sha := f.sha()
+	file, err := parser.ParseFile(token.NewFileSet(), "approve.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var final *ast.CallExpr
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 4 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Fail" {
+			return true
+		}
+		if lit, ok := call.Args[1].(*ast.BasicLit); !ok || lit.Value != `"changed_since_approval"` {
+			return true
+		}
+		var hasSHA bool
+		ast.Inspect(call.Args[2], func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == "sha" {
+				hasSHA = true
+			}
+			return true
+		})
+		if hasSHA {
+			if final != nil {
+				t.Fatal("multiple final diagnostics")
+			}
+			final = call
+		}
+		return true
+	})
+	if final == nil {
+		t.Fatal("final diagnostic not found")
+	}
+	var eval func(ast.Expr) string
+	eval = func(e ast.Expr) string {
+		switch x := e.(type) {
+		case *ast.BasicLit:
+			v, err := strconv.Unquote(x.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		case *ast.Ident:
+			if x.Name == "slug" {
+				return approveSlug
+			}
+			if x.Name == "sha" {
+				return sha
+			}
+		case *ast.BinaryExpr:
+			if x.Op == token.ADD {
+				return eval(x.X) + eval(x.Y)
+			}
+		}
+		t.Fatalf("unexpected diagnostic expression %T", e)
+		return ""
+	}
+	exitLit, ok := final.Args[3].(*ast.BasicLit)
+	if !ok || exitLit.Value != "1" {
+		t.Fatal("unexpected exit")
+	}
+	err = sys.Fail(eval(final.Args[0]), eval(final.Args[1]), eval(final.Args[2]), 1)
+	approveWantError(t, err, "intent", "changed_since_approval", "package changed on the new base; use kogen intent shape fixture <correction-file> --revise "+sha+" or kogen intent shape fixture <request-file>", 1)
+}
+
 func TestMovedApprovalPassingRefused(t *testing.T) {
 	t.Parallel()
 	f := newApproveFx(t)
 	if exit, _, err := f.approve(ApproveInput{Hash: f.sha()}); err != nil || exit != 0 {
 		t.Fatalf("initial %d %v", exit, err)
 	}
+	marker := f.read(".kogen/local/approvals/fixture.json")
+	old := strings.TrimSpace(f.git("rev-parse", "HEAD"))
 	f.write("app.txt", "green\n")
 	f.git("add", "app.txt")
 	f.git("commit", "-qm", "already implemented")
+	head := strings.TrimSpace(f.git("rev-parse", "HEAD"))
+	index, err := os.ReadFile(filepath.Join(f.Root, ".git/index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := f.sha()
 	exit, out, err := f.approve(ApproveInput{})
-	if err == nil || exit == 5 || !strings.Contains(out, "passes now") || !strings.Contains(err.Error(), "kogen intent refine fixture") {
+	approveWantError(t, err, "intent", "not_ready", "scenarios already pass on the new base; correct the obsolete contract with kogen intent shape fixture <correction-file> --revise "+sha, 1)
+	after, err := os.ReadFile(filepath.Join(f.Root, ".git/index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit != 1 || !strings.Contains(out, "passes now") || !strings.Contains(out, "SHA-256: "+sha) || !strings.Contains(out, old) || !strings.Contains(out, head) || f.read(".kogen/local/approvals/fixture.json") != marker || strings.TrimSpace(f.git("rev-parse", "HEAD")) != head || !bytes.Equal(index, after) {
 		t.Fatalf("card %d %v %s", exit, err, out)
 	}
 }
