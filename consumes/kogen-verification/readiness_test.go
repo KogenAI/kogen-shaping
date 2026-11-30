@@ -334,7 +334,12 @@ func TestReadinessRecordPass(t *testing.T) {
 	os.Remove(record)
 	err = r.RecordPass(s, fixtureSlug, ready)
 	e := sysError(t, err, "intent", "not_ready")
-	if e.Detail != "the Intent is not ready to build" || e.Exit != 1 || !equalStrings(e.Lines, []string{"readiness inputs changed during checking or publication"}) {
+	wantLines := []string{
+		"readiness inputs changed during checking or publication",
+		"changed: HEAD",
+		"next: stop whatever changed the checkout while Kogen was checking, then rerun the command that was refused",
+	}
+	if e.Detail != "the Intent is not ready to build" || e.Exit != 1 || !equalStrings(e.Lines, wantLines) {
 		t.Errorf("verify.Readiness.RecordPass: a result whose inputs changed is refused, got exit %d %q %q", e.Exit, e.Detail, e.Lines)
 	}
 	if exists(record) {

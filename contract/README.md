@@ -8,11 +8,10 @@ contract: an interface change that would break Kogen fails here first, in kogen-
 ## What it pins
 
 Exactly what Kogen uses of kogen-shaping, nothing else: the exported API it calls, the behaviours it
-relies on and the formats it reads. The evidence is Kogen at 9bf6073:
+relies on and the formats it reads. The coordinated Kogen CLI uses this interface.
 
-- `cli/engine.go` calls `shape.Shape(ctx, s, shape.ShapeInput{Project, Slug, Request, RequestPath,
-  Tools, InstallRoot, Client, External})`, `shape.Refine(ctx, s, shape.RefineInput{Project, Slug,
-  Hash, Request, RequestPath, Tools, InstallRoot, Client, External})` and `shape.Approve(ctx, s,
+- `cli/engine.go` calls `shape.Shape(ctx, s, shape.ShapeInput{Project, Slug, Revise, Request, RequestPath,
+  Tools, InstallRoot, Client, External})` and `shape.Approve(ctx, s,
   shape.ApproveInput{Project, Slug, Hash, By, Tools})`; `cli/facts.go` calls `shape.Preflight(ctx,
   s, shape.PreflightInput{Project, Slug, JSON, Checkout})`. `s` is a `*sys.Session`, `ctx` a
   `context.Context`. Each returns `(exit code int, error)`, and Kogen maps the exit code to its own
@@ -29,15 +28,13 @@ relies on and the formats it reads. The evidence is Kogen at 9bf6073:
 | Pinned item | Asserted by |
 | --- | --- |
 | `shape.Shape` has the type `func(context.Context, *sys.Session, shape.ShapeInput) (int, error)` | `api_test.go`: compile-time pin |
-| `shape.Refine` has the type `func(context.Context, *sys.Session, shape.RefineInput) (int, error)` | `api_test.go`: compile-time pin |
 | `shape.Approve` has the type `func(context.Context, *sys.Session, shape.ApproveInput) (int, error)` | `api_test.go`: compile-time pin |
 | `shape.Preflight` has the type `func(context.Context, *sys.Session, shape.PreflightInput) (int, error)` | `api_test.go`: compile-time pin |
-| `shape.ShapeInput`: `Project`, `Slug`, `Request`, `RequestPath`, `InstallRoot` (strings), `Tools` (`verify.Tools`), `Client` (`*provider.Client`), `External` (`shape.External`) | `api_test.go`: `inputs` (compile time), `TestInputFieldsKeepTheirMeaning` |
-| `shape.RefineInput`: the same fields plus `Hash` (string) | `api_test.go`: `inputs`, `TestInputFieldsKeepTheirMeaning` |
+| `shape.ShapeInput`: `Project`, `Slug`, `Revise`, `Request`, `RequestPath`, `InstallRoot` (strings), `Tools` (`verify.Tools`), `Client` (`*provider.Client`), `External` (`shape.External`) | `api_test.go`: `inputs` (compile time), `TestInputFieldsKeepTheirMeaning` |
 | `shape.ApproveInput`: `Project`, `Slug`, `Hash`, `By` (strings), `Tools` (`verify.Tools`) | `api_test.go`: `inputs`, `TestInputFieldsKeepTheirMeaning` |
 | `shape.PreflightInput`: `Project`, `Slug` (strings), `JSON` (bool), `Checkout` (`any`) | `api_test.go`: `inputs`, `TestInputFieldsKeepTheirMeaning` |
 | `shape.External` and `func(project.Role) (executor.Executor, error)` are assignable to each other | `api_test.go`: compile-time pin |
-| `TestShapeBudgetRolesShape`, copied from `shape/response_budget_test.go`, through `shape.Shape` and `shape.Refine` with no `ResponseBudget` configured | `budget_test.go`: the four subtests below |
+| `TestShapeBudgetRolesShape`, copied from `shape/response_budget_test.go`, through ordinary `shape.Shape` and `shape.Shape` with `Revise` set and with no `ResponseBudget` configured | `budget_test.go`: the four subtests below |
 | "shape sends every request under thirty minutes and records it once": every request carries a deadline 29 to 30 minutes away, `ResponseBudget` stays 0, one `response_budget` event (`budget` "30 minutes", `budget_ms` 1800000) in `.kogen/local/shaping/is-even/events.ndjson` | `TestShapeBudgetRolesShape` |
 | "a stalled shape expires unavailable naming thirty minutes, is not retried and records once": exit 4, `*sys.Error` `shape`/`provider_failed` with `Exit` 4, the line `provider/unavailable: ChatGPT response wait exceeded 30 minutes` and not `30m0s`, one shaper request, one budget event; a rerun records a second event | `TestShapeBudgetRolesShape` |
 | "refine sends every request under thirty minutes and records it once": the same deadlines, `ResponseBudget` 0, one budget event in the refinement evidence's `events.ndjson` | `TestShapeBudgetRolesShape` |

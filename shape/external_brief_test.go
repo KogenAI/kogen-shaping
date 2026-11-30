@@ -72,7 +72,7 @@ func TestExternalRefineBriefCarriesGuidanceAndTime(t *testing.T) {
 		result(bad),
 	}}
 	f.newSession()
-	Refine(context.Background(), f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash0,
+	Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0,
 		Request: "Clarify only the existing draft; preserve its executable contract.", RequestPath: filepath.Join(f.Aux, "correction.txt"),
 		Client: f.Client, External: x.external(), Now: clock.now})
 	if len(x.starts) == 0 || len(x.inputs) < 2 {

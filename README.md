@@ -1,6 +1,6 @@
 # kogen-shaping
 
-Kogen's human-assisted shaping workflow: `kogen intent shape`, `refine` and `approve`. Shaper is the human's role.
+Kogen uses Shape to prepare an Intent, answer pending questions and revise an exact ready package. Approval remains a separate action.
 
 It is a component of [Kogen](https://github.com/KogenAI/kogen), which pins an exact version of it and assembles the `kogen` program.
 
@@ -55,7 +55,12 @@ For a nonzero exit, `intent` is null and `error` is a diagnostic string. Usage o
 exit 2; Shape's own exit codes are preserved. In particular, exit 5 can mean pending questions
 or an existing Intent. For pending questions, rerun the same command with the answers in the
 request file or on stdin (for example `printf '1: a\n' | ./kogen-shape --project /example/checkout --slug my-intent --request -`).
-The existing Shape question and answer semantics apply. Standalone Refine is not provided.
+Shape keeps pending answers under the same Intent slug.
+
+To revise an existing ready package in place, pass `--revise <full-current-sha256>` with
+the correction request. Use the full `SHA-256` from the approval card. Shape checks the
+resulting package in scratch and requires fresh approval after a successful change.
+The standalone route exercises component revision. The coordinated Kogen release qualifies the assembled CLI and migrated recovery command.
 
 ## Studio rules
 

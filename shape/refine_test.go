@@ -141,8 +141,8 @@ func (f *refFx) index() string {
 func (f *refFx) refine(hash string) (int, error) {
 	f.t.Helper()
 	f.newSession()
-	return Refine(context.Background(), f.S, RefineInput{
-		Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: hash, Request: "Clarify only the existing draft; preserve its executable contract.",
+	return Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: hash, Request: "Clarify only the existing draft; preserve its executable contract.",
 		RequestPath: filepath.Join(f.Aux, "correction.txt"), Client: f.Client,
 	})
 }
@@ -158,8 +158,8 @@ func (f *refFx) refineAsync(hash string) <-chan refResult {
 	done := make(chan refResult, 1)
 	s := f.S
 	go func() {
-		exit, err := Refine(context.Background(), s, RefineInput{
-			Project: f.Root, Tools: fixtureTools(s), Slug: shpSlug, Hash: hash, Request: "Clarify only the existing draft; preserve its executable contract.",
+		exit, err := Shape(context.Background(), s, ShapeInput{
+			Project: f.Root, Tools: fixtureTools(s), Slug: shpSlug, Revise: hash, Request: "Clarify only the existing draft; preserve its executable contract.",
 			RequestPath: filepath.Join(f.Aux, "correction.txt"), Client: f.Client,
 		})
 		done <- refResult{exit, err}
@@ -409,7 +409,7 @@ func TestRefineWritesTheCorrectionAndPrintsTheLines(t *testing.T) {
 	if f.exists(".kogen/local/approvals/is-even.json") {
 		t.Fatal("refinement revokes the approval")
 	}
-	refText(t, "archived approval", f.read(strings.TrimPrefix(evidence, f.Root+"/")+"/revoked-approval.json"), f.approval)
+	refText(t, "archived approval", f.read(strings.TrimPrefix(evidence, f.Root+"/")+"/rollback/"+revisionApprovalPath(shpSlug)), f.approval)
 
 	// The model saw the request, the original contracts and the tools it may use.
 	reqs := f.Prov.requests()
@@ -421,7 +421,7 @@ func TestRefineWritesTheCorrectionAndPrintsTheLines(t *testing.T) {
 	shpContains(t, "request", body, "Full contract inclusions: original Intent prose, Gherkin and declared model preserve exact authority")
 	shpContains(t, "request", body, "Source provenance: unavailable (legacy)")
 	shpContains(t, "request", body, "--- "+refIntentPath+"\n"+shpScopedIntentMD)
-	shpContains(t, "request", body, "# Exclusively owned editable files\n"+refIntentPath+"\n"+refFeaturePath+"\n"+refStepPath+"\n")
+	shpContains(t, "request", body, "# Exclusively owned editable files\n"+refFeaturePath+"\n"+refIntentPath+"\n"+refStepPath+"\n")
 	shpContains(t, "request", body, `Configured protected files: []`)
 	shpContains(t, "request", body, `Checks: [{"unit", "true"}]`)
 	shpContains(t, "request", body, "Acceptance: sh accept.sh")
@@ -431,7 +431,7 @@ func TestRefineWritesTheCorrectionAndPrintsTheLines(t *testing.T) {
 	shpContains(t, "request", body, "Use focused scratch probes")
 	shpContains(t, "request", body, "Exact retained readiness result: "+filepath.Join(evidence, "original-readiness-observations.json"))
 	shpContains(t, "request", body, "Context navigation: ")
-	shpContains(t, "request", body, "End with submit_refinement.")
+	shpContains(t, "request", body, "Use remove to delete owned files, or replace: true with files")
 
 	// What the evidence keeps.
 	refText(t, "request.md", f.read(strings.TrimPrefix(evidence, f.Root+"/")+"/request.md"), "Clarify only the existing draft; preserve its executable contract.")
@@ -451,9 +451,7 @@ func TestRefineWritesTheCorrectionAndPrintsTheLines(t *testing.T) {
 	if err := json.Unmarshal([]byte(f.read(rel+"/submission-1.json")), &submission); err != nil || submission["files"] == nil {
 		t.Fatalf("submission-1.json: %v, %v", submission, err)
 	}
-	if f.exists(rel + "/publish/" + refIntentPath) {
-		t.Fatal("the published copy was moved into the draft")
-	}
+	refText(t, "journaled published image", f.read(rel+"/publish/"+refIntentPath), refTitled)
 	result := f.result()
 	shpEq(t, "outcome", result["outcome"], any("ready"))
 	shpEq(t, "slug", result["slug"], any("is-even"))
@@ -767,8 +765,8 @@ func TestRefineCumulativeRedProposalsStayUnpublishedUntilTheirObservationsAreAck
 	}
 	all := strings.Join(feedback, "\n")
 	shpContains(t, "feedback", all, "assertion failed in scenario Even numbers")
-	shpContains(t, "feedback", all, "nonempty files array")
-	shpContains(t, "feedback", all, "readiness acknowledgment")
+	shpContains(t, "feedback", all, "files must be a nonempty array of path and content objects")
+	shpContains(t, "feedback", all, "After inspecting legitimate missing-feature red, resubmit the smallest eligible owned artifact")
 	shpEq(t, "no stale wording", strings.Contains(all, "changed existing files only"), false)
 	retry := shpBody(reqs[5])
 	shpEq(t, "no stale reminder", strings.Contains(retry, "Call submit_refinement with changed existing files"), false)
@@ -871,7 +869,7 @@ func TestRefineNarrowRetryPreservesAllEarlierProposalsUntilMergedReadiness(t *te
 	if f.exists(".kogen/local/approvals/is-even.json") {
 		t.Fatal("the approval is revoked")
 	}
-	archived := f.read(strings.TrimPrefix(f.evidence(), f.Root+"/") + "/revoked-approval.json")
+	archived := f.read(strings.TrimPrefix(f.evidence(), f.Root+"/") + "/rollback/" + revisionApprovalPath(shpSlug))
 	refText(t, "archived approval", archived, f.approval)
 	var rec map[string]any
 	if err := json.Unmarshal([]byte(f.read(".kogen/local/readiness/is-even.json")), &rec); err != nil {
@@ -902,11 +900,9 @@ func TestRefineAMixedUnsafePayloadContributesNoProposals(t *testing.T) {
 	refEqual(t, "package", f.pkg(), refWith(before, refFeaturePath, refFeatured))
 	refText(t, "app.txt", f.read("app.txt"), "red\n")
 	feedback := shpOutputs(f.Prov.requests()[1])["c1"]
-	shpContains(t, "feedback", feedback, refineInvalidFilesBase)
-	shpContains(t, "feedback", feedback, "Refused: app.txt.")
-	for _, owned := range []string{refIntentPath, refFeaturePath} {
-		shpContains(t, "feedback", feedback, owned)
-	}
+	shpContains(t, "feedback", feedback, "\"app.txt\" is duplicated or is outside the editable owned package")
+	owned := "# Exclusively owned editable files\n" + refFeaturePath + "\n" + refIntentPath + "\n" + refStepPath + "\n"
+	shpContains(t, "editable scope", shpBody(f.Prov.requests()[0]), owned)
 	rel := strings.TrimPrefix(f.evidence(), f.Root+"/")
 	refText(t, "diagnostic file", f.read(rel+"/diagnostic-1.txt"), feedback)
 	if f.exists(rel + "/candidate-1") {
@@ -940,12 +936,15 @@ func TestRefineLaterProposalsReplaceAPathAndOriginalBytesRevertIt(t *testing.T) 
 	shpExpectUnsourcedDecisionLine(t, "feedback", shpOutputs(f.Prov.requests()[1])["c1"], "- Non-integers raise TypeError. Retain the feature correction.")
 	result := f.result()
 	changed := strings.Join(refStrings(result["changed"]), ",")
-	shpEq(t, "changed", changed, refFeaturePath+","+refIntentPath+","+refStepPath)
+	shpEq(t, "changed", changed, refFeaturePath+","+refIntentPath)
+	refText(t, "reverted step", f.read(refStepPath), before[refStepPath])
 }
 
 func refMessage(text string) shpStep {
 	return shpAnswer(map[string]any{"type": "message", "id": "m", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": text}}})
 }
+
+const invalidRevisionEmptyFiles = "Invalid revision proposal. Earlier proposals are unchanged. files must be a nonempty array of path and content objects"
 
 func TestRefineInvalidSubmitIsRetriedAndAnAnswerWithoutCallsIsAsked(t *testing.T) {
 	parallel(t)
@@ -963,7 +962,7 @@ func TestRefineInvalidSubmitIsRetriedAndAnAnswerWithoutCallsIsAsked(t *testing.T
 	shpEq(t, "requests", len(reqs), 3)
 	shpContains(t, "reminder", shpBody(reqs[1]), "Call submit_refinement with a nonempty files array of complete existing owned artifact contents (edits or readiness acknowledgment), or constraint.")
 	shpContains(t, "replayed message", shpBody(reqs[1]), "\ndone\n")
-	refText(t, "empty files", shpOutputs(reqs[2])["c1"], refineInvalidShape)
+	refText(t, "empty files", shpOutputs(reqs[2])["c1"], invalidRevisionEmptyFiles)
 	refEqual(t, "package", f.pkg(), refWith(before, refIntentPath, refTitled))
 }
 
@@ -980,12 +979,12 @@ func TestRefineThreeInvalidSubmissionsStopIt(t *testing.T) {
 	exit, err := f.refine(f.hash0)
 	e := shpWantError(t, err, "shape", "refinement_invalid", "no valid ready correction after 3 submissions; the original draft is preserved", 1)
 	shpEq(t, "exit", exit, 1)
-	shpContains(t, "lines", strings.Join(e.Lines, "\n"), refineInvalidFilesBase)
+	shpContains(t, "lines", strings.Join(e.Lines, "\n"), "each file must supply a path and complete UTF-8 content")
 	shpEq(t, "requests", len(f.Prov.requests()), 4)
-	refText(t, "empty files", shpOutputs(f.Prov.requests()[2])["c1"], refineInvalidShape)
+	refText(t, "empty files", shpOutputs(f.Prov.requests()[2])["c1"], invalidRevisionEmptyFiles)
 	refEqual(t, "package", f.pkg(), before)
 	rendered := e.Render()
-	shpContains(t, "render", rendered, "shape/refinement_invalid: no valid ready correction after 3 submissions; the original draft is preserved\n  invalid: a path is not")
+	shpContains(t, "render", rendered, "shape/refinement_invalid: no valid ready correction after 3 submissions; the original draft is preserved\n  Invalid revision proposal. Earlier proposals are unchanged.")
 }
 
 func TestRefineBlankConstraintIsInvalid(t *testing.T) {
@@ -1042,8 +1041,8 @@ func TestRefineInvalidUnsupportedProviderAndNotReadyResultsPreserveTheReadyDraft
 			refSubmit("c1", "new.txt", "no"), refSubmit("c2", "new.txt", "no"), refSubmit("c3", "new.txt", "no"),
 		}, "shape", "refinement_invalid", 1, "no valid ready correction after 3 submissions; the original draft is preserved", "failed"},
 		{"unsupported", []shpStep{
-			refConstraint("c1", "This needs a new step file; refinement changes existing files only."),
-		}, "shape", "refinement_constraint", 1, "This needs a new step file; refinement changes existing files only. The original draft is preserved.", "failed"},
+			refConstraint("c1", "This needs a protected change outside the owned draft."),
+		}, "shape", "refinement_constraint", 1, "This needs a protected change outside the owned draft. The original draft is preserved.", "failed"},
 		{"provider", []shpStep{
 			refSubmit("c1", refFeaturePath, undefined), {status: 400, code: "invalid_request_error"},
 		}, "provider", "", 4, "", "failed"},
@@ -1051,8 +1050,10 @@ func TestRefineInvalidUnsupportedProviderAndNotReadyResultsPreserveTheReadyDraft
 			refSubmit("c1", refFeaturePath, undefined), refSubmit("c2", refFeaturePath, undefined), refSubmit("c3", refFeaturePath, undefined),
 		}, "shape", "refinement_invalid", 1, "no valid ready correction after 3 submissions; the original draft is preserved", "failed"},
 		{"topology", []shpStep{
-			refSubmit("c1", refIntentPath, strings.Replace(shpScopedIntentMD, "- features/steps/is-even__steps.js\n", "", 1)),
-		}, "shape", "refinement_constraint", 1, refineTopology + " The original draft is preserved. The original draft is preserved.", "failed"},
+			shpAnswer(shpCall("c1", "submit_refinement", map[string]any{"remove": []any{refFeaturePath}})),
+			shpAnswer(shpCall("c2", "submit_refinement", map[string]any{"remove": []any{refFeaturePath}})),
+			shpAnswer(shpCall("c3", "submit_refinement", map[string]any{"remove": []any{refFeaturePath}})),
+		}, "shape", "refinement_invalid", 1, "no valid ready correction after 3 submissions; the original draft is preserved", "failed"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1078,8 +1079,8 @@ func TestRefineInvalidUnsupportedProviderAndNotReadyResultsPreserveTheReadyDraft
 			shpContains(t, "result error", result["error"].(string), e.Error())
 			refNoScratch(t, f)
 			if c.name == "not ready" {
-				shpContains(t, "feedback", shpOutputs(f.Prov.requests()[1])["c1"], "not ready:\nintent/not_ready: the Intent is not ready to build\n")
-				shpEq(t, "invalid lines end with the split's empty string", e.Lines[len(e.Lines)-1], "")
+				shpContains(t, "feedback", shpOutputs(f.Prov.requests()[1])["c1"], "undefined step: Then a new undefined sentence")
+				shpContains(t, "final readiness failure", strings.Join(e.Lines, "\n"), "Step self-check failed")
 			}
 			if c.name == "provider" {
 				if _, has := result["provider_failure"]; !has && e.ProviderFailure != nil {
@@ -1107,7 +1108,7 @@ func TestRefineRejectsProtectedAndSharedStepEditsWithoutChangingThePackage(t *te
 			exit, err := f.refine(f.hash0)
 			e := shpWantError(t, err, "shape", "refinement_invalid", "", 1)
 			shpEq(t, "exit", exit, 1)
-			shpContains(t, "lines", strings.Join(e.Lines, "\n"), "not an exclusively owned editable draft file")
+			shpContains(t, "lines", strings.Join(e.Lines, "\n"), "outside the editable owned package")
 			refEqual(t, "package", f.pkg(), before)
 			refText(t, target, f.read(target), original)
 		})
@@ -1137,9 +1138,9 @@ func TestRefineProtectedPathsAreNotEditable(t *testing.T) {
 	exit, err := f.refine(f.hash())
 	e := shpWantError(t, err, "shape", "refinement_invalid", "", 1)
 	shpEq(t, "exit", exit, 1)
-	shpContains(t, "lines", strings.Join(e.Lines, "\n"), "not an exclusively owned editable draft file")
+	shpContains(t, "lines", strings.Join(e.Lines, "\n"), "outside the editable owned package")
 	shpContains(t, "request", shpBody(f.Prov.requests()[0]), `Configured protected files: ["features/steps/is-even__steps.js"]`)
-	shpContains(t, "request", shpBody(f.Prov.requests()[0]), "# Exclusively owned editable files\n"+refIntentPath+"\n"+refFeaturePath+"\n# Protection")
+	shpContains(t, "request", shpBody(f.Prov.requests()[0]), "# Exclusively owned editable files\n"+refFeaturePath+"\n"+refIntentPath+"\n# Protection")
 }
 
 func TestRefineFixersFormatTheCandidateAndCannotTouchOtherFiles(t *testing.T) {
@@ -1197,10 +1198,10 @@ func TestRefineRefusalsBeforeTheModel(t *testing.T) {
 	parallel(t)
 	t.Run("hash must be the full lowercase digest", func(t *testing.T) {
 		parallel(t)
-		for _, h := range []string{"", "abc123", strings.ToUpper(strings.Repeat("a", 64)), strings.Repeat("a", 63) + "g"} {
+		for _, h := range []string{"abc123", strings.ToUpper(strings.Repeat("a", 64)), strings.Repeat("a", 63) + "g"} {
 			f := newRefFx(t, refOpts{})
 			exit, err := f.refine(h)
-			shpWantError(t, err, "intent", "refinement_hash", "refinement requires the full 64-character baseline SHA-256", 2)
+			shpWantError(t, err, "intent", "refinement_hash", "--revise requires the full 64-character lowercase SHA-256", 2)
 			shpEq(t, "exit", exit, 2)
 			refRequestMissing(t, f)
 		}
@@ -1209,7 +1210,7 @@ func TestRefineRefusalsBeforeTheModel(t *testing.T) {
 		parallel(t)
 		f := newRefFx(t, refOpts{})
 		f.newSession()
-		exit, err := Refine(context.Background(), f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: "missing", Hash: f.hash0, Request: "x"})
+		exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: "missing", Revise: f.hash0, Request: "x"})
 		e := shpWantError(t, err, "intent", "not_found", "", 2)
 		shpEq(t, "detail", e.Detail, "Intent does not exist: missing (looked in .kogen/intents/missing)")
 		if len(e.Lines) == 0 || e.Lines[0] != "kogen intent list shows existing Intents; kogen intent shape missing <request-file> creates one" {
@@ -1221,7 +1222,7 @@ func TestRefineRefusalsBeforeTheModel(t *testing.T) {
 		parallel(t)
 		f := newRefFx(t, refOpts{})
 		f.write(refIntentPath, strings.Replace(shpScopedIntentMD, "- none\n", "", 1))
-		exit, err := f.refine(f.hash0)
+		exit, err := f.refine(f.hash())
 		e := shpWantError(t, err, "intent", "not_ready", "refinement requires an existing ready Intent", 1)
 		shpEq(t, "exit", exit, 1)
 		shpContains(t, "lines", strings.Join(e.Lines, "\n"), "feasibility:")
@@ -1232,8 +1233,8 @@ func TestRefineRefusalsBeforeTheModel(t *testing.T) {
 		f := newRefFx(t, refOpts{})
 		f.write(".kogen/local/shaping/is-even/state.json", "{}")
 		_, err := f.refine(f.hash0)
-		shpWantError(t, err, "shape", "refinement_constraint",
-			"Finish or discard the pending shaping questions before refining this draft. The original draft is preserved.", 1)
+		shpWantError(t, err, "shape", "questions_pending",
+			"resume the pending questions with ordinary Shape before requesting a revision", 5)
 		refRequestMissing(t, f)
 	})
 	t.Run("acceptance not configured", func(t *testing.T) {
@@ -1260,7 +1261,7 @@ func TestRefineRefusalsBeforeTheModel(t *testing.T) {
 		parallel(t)
 		f := newRefFx(t, refOpts{})
 		f.newSession()
-		exit, err := Refine(context.Background(), f.S, RefineInput{Project: t.TempDir(), Slug: shpSlug, Hash: f.hash0, Request: "x"})
+		exit, err := Shape(context.Background(), f.S, ShapeInput{Project: t.TempDir(), Slug: shpSlug, Revise: f.hash0, Request: "x"})
 		shpWantError(t, err, "environment", "not_a_git_repo", "", 3)
 		shpEq(t, "exit", exit, 3)
 	})
@@ -1304,7 +1305,7 @@ func TestRefineRefusalsBeforeTheModel(t *testing.T) {
 		cfg, _ := project.LoadConfig(root)
 		paths, _ := project.Baseline(root, shpSlug, cfg)
 		f.newSession()
-		_, err := Refine(context.Background(), f.S, RefineInput{Project: root, Slug: shpSlug, Hash: project.Hash(root, paths), Request: "x", Client: f.Client})
+		_, err := Shape(context.Background(), f.S, ShapeInput{Project: root, Slug: shpSlug, Revise: project.Hash(root, paths), Request: "x", Client: f.Client})
 		shpWantError(t, err, "environment", "no_head", "commit the project before refining", 3)
 	})
 }
@@ -1342,7 +1343,7 @@ func TestRefineStaleHashesApprovalMismatchesAndDirtyImplementationRefuseBeforeMo
 				shpEq(t, "exit", exit, 5)
 			} else {
 				shpWantError(t, err, "intent", "refinement_stale",
-					"is-even is now "+f.hash()+", not "+arg+"; run kogen intent approve is-even to review the full current hash, then retry Refine; nothing was replaced", 1)
+					"is-even has current hash "+f.hash()+", supplied "+arg+". Run kogen intent approve is-even to review the current package.", 1)
 				shpEq(t, "exit", exit, 1)
 			}
 			refEqual(t, "package", f.pkg(), before)
@@ -1387,7 +1388,7 @@ func TestRefineAnUnrelatedStaleLegacyApprovalDoesNotImposeBuildCleanRestrictions
 	if f.exists(".kogen/local/approvals/is-even.json") {
 		t.Fatal("the stale approval is revoked")
 	}
-	refText(t, "archived approval", f.read(strings.TrimPrefix(f.evidence(), f.Root+"/")+"/revoked-approval.json"), marker)
+	refText(t, "archived approval", f.read(strings.TrimPrefix(f.evidence(), f.Root+"/")+"/rollback/"+revisionApprovalPath(shpSlug)), marker)
 	shpEq(t, "index", f.index() == index, true)
 	shpEq(t, "HEAD", f.head(), head)
 }
@@ -1406,7 +1407,7 @@ func TestRefineAnApprovedCorrectionArchivesTheExactApprovalAndNeedsAFreshOne(t *
 	if f.exists(".kogen/local/approvals/is-even.json") {
 		t.Fatal("the old approval is revoked")
 	}
-	archived := f.read(strings.TrimPrefix(f.evidence(), f.Root+"/") + "/revoked-approval.json")
+	archived := f.read(strings.TrimPrefix(f.evidence(), f.Root+"/") + "/rollback/" + revisionApprovalPath(shpSlug))
 	refText(t, "archived approval", archived, f.approval)
 	f.newSession()
 	exit, err = Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash()})
@@ -1505,7 +1506,7 @@ func TestRefineFailedApprovalRevocationRestoresAReadOnlyArtifactAndRetainsApprov
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(f.evidence(), "revoked-approval.json"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(f.evidence(), "rollback", revisionApprovalPath(shpSlug)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	refRelease(t, marker)
@@ -1832,7 +1833,7 @@ func TestRefineStopsWhenTheContextIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	f.newSession()
-	exit, err := Refine(ctx, f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash0, Request: "x", Client: f.Client})
+	exit, err := Shape(ctx, f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0, Request: "x", Client: f.Client})
 	if err == nil || exit == 0 {
 		t.Fatalf("exit %d, err %v", exit, err)
 	}

@@ -210,7 +210,7 @@ func (f *shpFx) shapeWith(x *shapeExec, request string) (int, error) {
 func (f *refFx) refineWith(x *shapeExec, hash string) (int, error) {
 	f.t.Helper()
 	f.newSession()
-	return Refine(context.Background(), f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: hash,
+	return Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: hash,
 		Request: "Clarify only the existing draft; preserve its executable contract.", RequestPath: filepath.Join(f.Aux, "correction.txt"),
 		Client: f.Client, External: x.external()})
 }
@@ -322,15 +322,13 @@ func TestClaudeLineupShapeSubmission(t *testing.T) {
 		shapeAbsent(t, f)
 	})
 
-	t.Run("questions keep the numbered CLI and the next invocation is a fresh session", func(t *testing.T) {
+	t.Run("questions keep the numbered CLI and refuse when the executor cannot reopen the session", func(t *testing.T) {
 		parallel(t)
 		f := newShpFx(t)
 		f.useExternalShape()
 		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
 			result(map[string]any{"questions": []any{shpQuestion("What should is_even do with a non-integer?", "raise TypeError", "return False"), shpQuestion("How should it be named?", "snake_case", "camelCase")}}),
 			result(map[string]any{"items": []any{map[string]any{"number": 1, "class": "ui_ux", "why": "a choice of behavior"}, map[string]any{"number": 2, "class": "ui_ux", "why": "a choice of wording"}}}),
-			result(shpFiles()),
-			result(map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature}}}),
 		}}
 		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
 		if err != nil || exit != 5 {
@@ -341,14 +339,25 @@ func TestClaudeLineupShapeSubmission(t *testing.T) {
 			`Answer one per line as <n>: <letter or your words>, e.g. printf '1: a\n2: a\n' | kogen intent shape is-even -`+"\n"+
 			"Or enter all: recommended to use every question's recommended option.\n")
 		shapeAbsent(t, f)
+		statePath := filepath.Join(f.Root, ".kogen/local/shaping/is-even/state.json")
+		before, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shpEq(t, "initial sessions", len(x.starts), 2)
+
 		exit, err = f.shapeWith(x, "1: a\n2: is_even")
-		if err != nil || exit != 0 {
-			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+		se, ok := sys.AsError(err)
+		if exit != 1 || !ok || se.Class != "shape" || se.Reason != "question_custody_external_unresumable" {
+			t.Fatalf("exit %d, err %v", exit, err)
 		}
-		if len(x.starts) != 3 {
-			t.Fatalf("%d sessions, want a fresh one per invocation and one for the question check", len(x.starts))
+		after, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
 		}
-		shpContains(t, "second task", x.starts[2].Brief.Stable, "raise TypeError")
+		shpEq(t, "checkpoint", string(after), string(before))
+		shpEq(t, "sessions after refused continuation", len(x.starts), 2)
+		shapeAbsent(t, f)
 		noNativeRequests(t, f)
 	})
 
@@ -635,7 +644,7 @@ func TestClaudeLineupRefinePreservation(t *testing.T) {
 		if f.exists(".kogen/local/approvals/is-even.json") {
 			t.Fatal("success must revoke the approval")
 		}
-		refText(t, "archived approval", f.read(strings.TrimPrefix(f.evidence(), f.Root+"/")+"/revoked-approval.json"), f.approval)
+		refText(t, "archived approval", f.read(strings.TrimPrefix(f.evidence(), f.Root+"/")+"/rollback/"+revisionApprovalPath(shpSlug)), f.approval)
 		task := x.starts[0]
 		shpEq(t, "role", task.Role, executor.RoleShape)
 		shpContains(t, "task", task.Brief.Stable, "Clarify only the existing draft; preserve its executable contract.")

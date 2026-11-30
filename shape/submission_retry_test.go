@@ -67,7 +67,7 @@ func TestSubmissionRetryRefine(t *testing.T) {
 			f := newRefFx(t, refOpts{}, steps...)
 			before := f.pkg()
 			f.newSession()
-			exit, err := Refine(context.Background(), f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash0, Request: "Clarify existing draft", Client: f.Client})
+			exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0, Request: "Clarify existing draft", Client: f.Client})
 			if success {
 				if err != nil || exit != 0 {
 					t.Fatalf("exit %d: %v", exit, err)
@@ -121,7 +121,7 @@ func TestSubmissionRetryExternal(t *testing.T) {
 		before := f.pkg()
 		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(map[string]any{"files": []any{}}), result(map[string]any{"files": []any{}}), result(map[string]any{"files": []any{}})}}
 		f.newSession()
-		_, err := Refine(context.Background(), f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash0, Request: "x", External: x.external()})
+		_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0, Request: "x", External: x.external()})
 		shpWantError(t, err, "shape", "refinement_invalid", "after 3 submissions", 1)
 		shpEq(t, "rounds", x.calls, 3)
 		ev := shpNamed(f.evidenceEvents(), "submission_refused")

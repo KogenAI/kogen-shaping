@@ -31,17 +31,29 @@ type result struct {
 
 func failure(code int, message string) result { return result{ExitCode: code, Error: &message} }
 
+const usage = "usage: kogen-shape --project <checkout> --slug <3-48 lowercase letters, digits or dashes> --request <file|-> [--revise <full-current-sha256>]"
+
 func run(args []string) result {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(os.Stderr, usage)
+		return result{}
+	}
 	flags := flag.NewFlagSet("kogen-shape", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	project := flags.String("project", "", "checkout")
 	slug := flags.String("slug", "", "slug")
 	request := flags.String("request", "", "request file or -")
+	revise := flags.String("revise", "", "full current package SHA-256")
 	if err := flags.Parse(args); err != nil {
 		return failure(2, err.Error())
 	}
 	if flags.NArg() != 0 || *project == "" || *request == "" || !regexp.MustCompile(`^[a-z0-9-]{3,48}$`).MatchString(*slug) {
-		return failure(2, "usage: kogen-shape --project <checkout> --slug <3-48 lowercase letters, digits or dashes> --request <file|->")
+		return failure(2, usage)
+	}
+	reviseSet := false
+	flags.Visit(func(f *flag.Flag) { reviseSet = reviseSet || f.Name == "revise" })
+	if reviseSet && !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(*revise) {
+		return failure(2, "--revise requires the full 64-character lowercase SHA-256")
 	}
 	var data []byte
 	var err error
@@ -70,8 +82,11 @@ func run(args []string) result {
 	s.Stdout = os.Stderr
 	stop := s.WatchSignals()
 	defer stop()
-	code, err := shape.Shape(context.Background(), s, shape.ShapeInput{Project: *project, Slug: *slug, Request: string(data), RequestPath: requestPath, Tools: verify.Tools{Node: s.Getenv("KOGEN_NODE"), Quint: s.Getenv("KOGEN_QUINT"), Cucumber: s.Getenv("KOGEN_CUCUMBER")}})
+	code, err := shape.Shape(context.Background(), s, shape.ShapeInput{Project: *project, Slug: *slug, Revise: *revise, Request: string(data), RequestPath: requestPath, Tools: verify.Tools{Node: s.Getenv("KOGEN_NODE"), Quint: s.Getenv("KOGEN_QUINT"), Cucumber: s.Getenv("KOGEN_CUCUMBER")}})
 	if err != nil {
+		if e, ok := sys.AsError(err); reviseSet && ok {
+			return failure(code, strings.TrimSpace(e.Render()))
+		}
 		return failure(code, err.Error())
 	}
 	if code != 0 {

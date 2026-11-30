@@ -20,6 +20,8 @@ import (
 
 const approveSlug = "fixture"
 
+const staleApprovalPublicationFixture = `{"slug":"fixture","sha256":"0000000000000000000000000000000000000000000000000000000000000000","custody":"original"}` + "\n"
+
 const approveFeature = "Feature: Fixture\n  Scenario: First\n    Then the candidate succeeds\n  Scenario: Later\n    Then the candidate succeeds\n"
 
 const approveIntentMD = "# Sample intent\n\nSlug: fixture\nModel: not applicable — nothing to model\nAcceptance:\n" +
@@ -490,9 +492,8 @@ func TestApproveReadinessInputsChangeDuringApproval(t *testing.T) {
 		t.Run(fmt.Sprint("prior approval ", prior), func(t *testing.T) {
 			parallel(t)
 			f := newApproveFx(t)
-			const raw = "{\"custody\":\"original\"}\n"
 			if prior {
-				f.write(".kogen/local/approvals/fixture.json", raw)
+				f.write(".kogen/local/approvals/fixture.json", staleApprovalPublicationFixture)
 			}
 			if exit, _, err := f.approve(ApproveInput{}); err != nil || exit != 5 {
 				t.Fatalf("card: exit %d, err %v", exit, err)
@@ -508,7 +509,7 @@ func TestApproveReadinessInputsChangeDuringApproval(t *testing.T) {
 				t.Fatalf("exit %d, output %q, published %v", exit, out, published)
 			}
 			if prior {
-				if got := f.read(".kogen/local/approvals/fixture.json"); got != raw {
+				if got := f.read(".kogen/local/approvals/fixture.json"); got != staleApprovalPublicationFixture {
 					t.Fatalf("the previous approval was not restored: %q", got)
 				}
 			} else if f.exists(".kogen/local/approvals/fixture.json") {
@@ -530,9 +531,8 @@ func TestApproveInterruptDuringPublication(t *testing.T) {
 		t.Run(fmt.Sprint("prior approval ", prior), func(t *testing.T) {
 			parallel(t)
 			f := newApproveFx(t)
-			const raw = "{\"custody\":\"original\"}\n"
 			if prior {
-				f.write(".kogen/local/approvals/fixture.json", raw)
+				f.write(".kogen/local/approvals/fixture.json", staleApprovalPublicationFixture)
 			}
 			s, out, _ := f.session()
 			in := ApproveInput{Project: f.Root, Slug: approveSlug, Hash: f.sha()[:8], Tools: fixtureTools(s)}
@@ -546,7 +546,7 @@ func TestApproveInterruptDuringPublication(t *testing.T) {
 				t.Fatalf("output %q", out.String())
 			}
 			if prior {
-				if got := f.read(".kogen/local/approvals/fixture.json"); got != raw {
+				if got := f.read(".kogen/local/approvals/fixture.json"); got != staleApprovalPublicationFixture {
 					t.Fatalf("the previous approval was not restored: %q", got)
 				}
 			} else if f.exists(".kogen/local/approvals/fixture.json") {

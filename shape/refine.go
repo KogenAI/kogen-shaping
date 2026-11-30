@@ -27,9 +27,9 @@ import (
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
-// RefineInput is one `kogen intent refine <slug> <sha256> <file|->`: the correction request,
+// refineInput carries an explicit ready-package Shape revision.
 // already read by the caller, and the full baseline hash of the draft it corrects (SHP-11).
-type RefineInput struct {
+type refineInput struct {
 	Project     string // a directory inside the project's repository; empty: the session's directory
 	Slug        string // valid by the caller (3 to 48 lowercase letters, digits and dashes)
 	Hash        string // the full 64-character lowercase SHA-256 from the draft's review card
@@ -46,51 +46,18 @@ type RefineInput struct {
 	Now func() time.Time
 }
 
-func (in RefineInput) tools() verify.Tools {
+func (in refineInput) tools() verify.Tools {
 	if in.Tools == (verify.Tools{}) && in.InstallRoot != "" {
 		return verify.ToolsFromInstall(in.InstallRoot)
 	}
 	return in.Tools
 }
 
-// Refine is `kogen intent refine`: the shaper model corrects an existing ready Intent in a
-// scratch checkout; the complete accumulated, formatted and readiness-checked correction
-// replaces the draft files only when the frozen hash, HEAD, tree, index and approval still
-// match, the old approval is revoked and the receipt is updated. It holds the Build lock
-// throughout, never approves and never builds. Refusals are *sys.Error and an interrupt is
-// *sys.Interrupted; exit is also set to the matching exit code then.
-func Refine(ctx context.Context, s *sys.Session, in RefineInput) (exit int, err error) {
-	exit, err = refineStart(ctx, s, in)
-	if err != nil {
-		exit = ExitCode(err)
-	}
-	return exit, err
-}
-
-func refineStart(ctx context.Context, s *sys.Session, in RefineInput) (int, error) {
-	dir := in.Project
-	if dir == "" {
-		dir = s.Cwd
-	} else if !filepath.IsAbs(dir) {
-		dir = filepath.Join(s.Cwd, dir)
-	}
-	repo, err := git.Open(dir, s.Env)
-	if err != nil {
-		return 0, err
-	}
-	lock, err := git.AcquireBuild(repo.Dir, s)
-	if err != nil {
-		return 0, err
-	}
-	defer lock.Release()
-	return refineLocked(ctx, s, in, repo)
-}
-
 // refine is one run: what it froze, what it keeps privately and the conversation's state.
 type refine struct {
 	retry  retryBudget
 	s      *sys.Session
-	in     RefineInput
+	in     refineInput
 	repo   *git.Repo
 	root   string
 	slug   string
@@ -120,6 +87,7 @@ type refine struct {
 	proposed    map[string]string
 	observed    *verify.Ready
 	allowed     []string
+	revision    *shapeRevision
 	observation string // the original's observations text
 	measure     ContextMeasure
 	attempts    int
@@ -136,7 +104,7 @@ type refine struct {
 	checks *shaping
 }
 
-func refineLocked(ctx context.Context, s *sys.Session, in RefineInput, repo *git.Repo) (int, error) {
+func refineLocked(ctx context.Context, s *sys.Session, in refineInput, repo *git.Repo, revise bool) (int, error) {
 	root, slug := repo.Dir, in.Slug
 	cfg, err := project.LoadConfig(root)
 	if err != nil {
@@ -152,13 +120,13 @@ func refineLocked(ctx context.Context, s *sys.Session, in RefineInput, repo *git
 	if !cfg.AcceptanceConfigured() {
 		return 0, sys.Fail("environment", "acceptance_unconfigured", "set commands.acceptance in .kogen/project.yaml", 3)
 	}
-	original, _, err := project.CheckIntent(root, slug, nil)
-	if err != nil {
-		if e, ok := sys.AsError(err); ok {
-			notReady := sys.Fail("intent", "not_ready", "refinement requires an existing ready Intent", 1)
-			notReady.Lines = e.Lines
-			return 0, notReady
+	if revise {
+		if err := checkRevisionHash(root, slug, in.Hash, cfg); err != nil {
+			return 0, err
 		}
+	}
+	original, err := refineOriginal(root, slug)
+	if err != nil {
 		return 0, err
 	}
 	if _, err := os.Stat(filepath.Join(root, ".kogen/local/shaping", slug, "state.json")); err == nil {
@@ -173,6 +141,9 @@ func refineLocked(ctx context.Context, s *sys.Session, in RefineInput, repo *git
 	}
 	expected := in.Hash
 	if current := project.Hash(root, baseline); current != expected {
+		if revise {
+			return 0, refineStale()
+		}
 		return 0, sys.Fail("intent", "refinement_stale",
 			fmt.Sprintf("%s is now %s, not %s; run kogen intent approve %s to review the full current hash, then retry Refine; nothing was replaced", slug, current, expected, slug), 1)
 	}
@@ -273,12 +244,28 @@ func refineLocked(ctx context.Context, s *sys.Session, in RefineInput, repo *git
 		intent: original, originals: originals, proposed: map[string]string{}, allowed: allowed,
 		ext: ext, extMax: extMax,
 	}
+	if revise {
+		if err := r.initRevision(files); err != nil {
+			ev.Finish()
+			return 0, err
+		}
+	}
 	if r.client == nil {
 		r.client = provider.NewClient("")
 	}
 	r.rd = &verify.Readiness{Root: root, Repo: repo, Config: cfg, Tools: tools, Evidence: ev}
 	r.scratchD = &verify.Readiness{Root: scratch, Repo: r.scratchR, Config: cfg, Tools: tools, Evidence: ev}
 	return r.run(ctx)
+}
+
+func refineOriginal(root, slug string) (*project.Intent, error) {
+	original, _, err := project.CheckIntent(root, slug, nil)
+	if e, ok := sys.AsError(err); ok {
+		notReady := sys.Fail("intent", "not_ready", "refinement requires an existing ready Intent", 1)
+		notReady.Lines = e.Lines
+		return nil, notReady
+	}
+	return original, err
 }
 
 var refineHashPattern = regexp.MustCompile(`\A[0-9a-f]{64}\z`)
@@ -334,6 +321,9 @@ func (r *refine) run(ctx context.Context) (exit int, err error) {
 	}
 	input := []any{map[string]any{"role": "user", "content": blocks}}
 	defs := agent.AsAny(RefineToolDefinitions(tools.ReadFileTool, tools.ListFilesTool, tools.SearchTextTool, ProbeTool, tools.DocumentationTool, SubmitRefinementTool))
+	if r.revision != nil {
+		defs[len(defs)-1] = r.submissionDefinition()
+	}
 	r.window = newRefineWindow(r.evidence, input)
 	r.cacheID = startConversation(r.ev, "refine")
 	var changes map[string]string
@@ -350,21 +340,27 @@ func (r *refine) run(ctx context.Context) (exit int, err error) {
 	if err := r.freeze(); err != nil {
 		return 0, err
 	}
-	// Publication is serialized with approval and Build. Each destination existed at the
-	// frozen baseline; scratch checks and failed submissions never write the draft.
+	// Publication is serialized with approval and Build.
 	if err := r.publish(ctx, changes, ready); err != nil {
 		return 0, err
 	}
 	paths := sortedKeys(changes)
+	if r.revision != nil {
+		paths = r.revision.published
+	}
 	r.result("ready", map[string]any{"usage": map[string]any{
 		"input": usage.Input, "cached": usage.Cached, "output": usage.Output, "reasoning": usage.Reasoning,
 	}, "changed": paths})
 
-	baseline, err := project.Baseline(r.root, r.slug, r.cfg)
-	if err != nil {
-		return 0, err
+	hash := ready.SHA256
+	if r.revision == nil {
+		baseline, err := project.Baseline(r.root, r.slug, r.cfg)
+		if err != nil {
+			return 0, err
+		}
+		hash = project.Hash(r.root, baseline)
 	}
-	r.s.Puts("refined " + r.slug + " " + project.Hash(r.root, baseline)[:8])
+	r.s.Puts("refined " + r.slug + " " + hash[:8])
 	r.s.Puts("Changed: " + strings.Join(paths, ", "))
 	r.s.Puts("Evidence: " + r.evidence)
 	r.s.Puts("Next: kogen intent approve " + r.slug)
@@ -461,11 +457,7 @@ func refineRegularPath(root, path string) bool {
 	return true
 }
 
-// refineEditable are the files of the package a correction may replace: the Intent's own
-// `intent.md`, `acceptance.feature`, `model.qnt` and `controls.json`, and its step files under `steps_dir`
-// that HEAD does not have and no other Intent lists. Protected and non-regular paths are
-// never editable.
-func refineEditable(repo *git.Repo, root, slug string, cfg *project.Config, files []string) ([]string, error) {
+func otherIntentAcceptance(root, slug string) []string {
 	var shared []string
 	others, _ := filepath.Glob(filepath.Join(root, ".kogen/intents/*/intent.md"))
 	slices.Sort(others)
@@ -477,6 +469,15 @@ func refineEditable(repo *git.Repo, root, slug string, cfg *project.Config, file
 			shared = append(shared, other.Acceptance...)
 		}
 	}
+	return shared
+}
+
+// refineEditable are the files of the package a correction may replace: the Intent's own
+// `intent.md`, `acceptance.feature`, `model.qnt` and `controls.json`, and its step files under `steps_dir`
+// that HEAD does not have and no other Intent lists. Protected and non-regular paths are
+// never editable.
+func refineEditable(repo *git.Repo, root, slug string, cfg *project.Config, files []string) ([]string, error) {
+	shared := otherIntentAcceptance(root, slug)
 	protected, err := project.Protected(root, cfg)
 	if err != nil {
 		return nil, err
@@ -505,6 +506,19 @@ func refineEditable(repo *git.Repo, root, slug string, cfg *project.Config, file
 // freeze fails with intent/refinement_stale when anything the run froze has changed: the
 // bound source, the raw approval, the index, HEAD, the acceptance baseline or the tree.
 func (r *refine) freeze() error {
+	if r.revision != nil {
+		if err := checkRevisionQuestions(r.root, r.slug); err != nil {
+			return err
+		}
+		for p, original := range r.revision.records {
+			if !r.revisionFileMatches(p, original) {
+				return refineStale()
+			}
+		}
+		if err := r.checkRevisionApproval(); err != nil {
+			return err
+		}
+	}
 	if r.window != nil {
 		if err := r.window.validate(r.root); err != nil {
 			return err
@@ -598,6 +612,21 @@ func (r *refine) prepare() error {
 	case 1:
 	default:
 		return fmt.Errorf("git config core.excludesFile failed (status %d): %s", res.Status, strings.TrimSpace(res.Stderr))
+	}
+	if r.revision != nil {
+		name, err := r.repo.Run("config", "--get", "user.name")
+		if err != nil {
+			return err
+		}
+		switch name.Status {
+		case 0:
+			if _, err := r.scratchR.OK("config", "user.name", strings.TrimSpace(name.Stdout)); err != nil {
+				return err
+			}
+		case 1:
+		default:
+			return fmt.Errorf("git config user.name failed (status %d): %s", name.Status, strings.TrimSpace(name.Stderr))
+		}
 	}
 	_, err = r.scratchR.OK("read-tree", r.tree)
 	return err
@@ -776,7 +805,11 @@ func (r *refine) context() ([]any, error) {
 	b.WriteString("# Exclusively owned editable files\n" + strings.Join(r.allowed, "\n") + "\n")
 	b.WriteString("# Protection and commands\n")
 	b.WriteString("Configured protected files: " + refineInspect(protected, quoted) + "\n")
-	b.WriteString("No config, protected, shared or other Intent files may change. Existing Acceptance paths and model presence/path must remain unchanged.\n")
+	if r.revision != nil {
+		b.WriteString(revisionTopology + "\n")
+	} else {
+		b.WriteString("No config, protected, shared or other Intent files may change. Existing Acceptance paths and model presence/path must remain unchanged.\n")
+	}
 	fmt.Fprintf(&b, "New step files use `%s__<suffix>.js` with a nonempty suffix, and step sentences and definitions use the literal prefix `%s: `. Never adopt another Intent's files or bindings. Existing unchanged packages need not be renamed.\n", r.slug, r.slug)
 	if r.cfg.Acceptance != nil && r.cfg.Acceptance.StepsDir != "" {
 		fmt.Fprintf(&b, "Acceptance helpers in other languages belong under `%s/%s__<suffix>/`; list them under Acceptance and submit their contents. Files in the Intent directory cannot be listed as Acceptance step artifacts.\n", r.cfg.Acceptance.StepsDir, r.slug)
@@ -839,10 +872,10 @@ func (r *refine) countRefusal(out refineOutcome) bool {
 // results are `submit_refinement` payloads through the same cumulative rules; Kogen's actual
 // feedback returns to the same session. Nothing is published here.
 func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks []any) (map[string]string, *verify.Ready, error) {
-	stable := refineInstructions() + "\n\n" + externalBrief() + "\n\n" + blocksText(blocks)
+	stable := r.instructions() + "\n\n" + externalBrief() + "\n\n" + blocksText(blocks)
 	begun := r.ev.clock()
 	x, err := startExternal(ctx, r.ext, r.extMax, r.repo, r.root, r.s.Getenv("HOME"),
-		filepath.Join(r.evidence, "executor-refine"), r.slug, role, stable, budgetLine(0), schemaOf(SubmitRefinementTool), r.ev, nil)
+		filepath.Join(r.evidence, "executor-refine"), r.slug, role, stable, budgetLine(0), r.submissionSchema(), r.ev, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -927,6 +960,16 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 			}
 			manifest = append(manifest, entry)
 		}
+		if r.revision != nil {
+			for _, p := range sortedKeys(r.revision.removed) {
+				manifest = append(manifest, map[string]any{"path": p, "removed": true})
+			}
+			for _, p := range sortedKeys(r.proposed) {
+				if _, existed := r.originals[p]; !existed {
+					manifest = append(manifest, map[string]any{"path": p, "added": true, "source": filepath.Join(r.scratch, p)})
+				}
+			}
+		}
 		enc, err := project.EncodeJSON(manifest)
 		if err != nil {
 			return nil, nil, usage, err
@@ -939,7 +982,7 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 		r.ev.Record(event)
 
 		req := conversationRequest(provider.Request{
-			Role: ProviderRole(role), Instructions: refineInstructions(), Input: input, Tools: defs,
+			Role: ProviderRole(role), Instructions: r.instructions(), Input: input, Tools: defs,
 			Scope: r.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": r.slug},
 		}, r.cacheID)
 		turns.apply(&req)
@@ -1124,6 +1167,9 @@ func (r *refine) submit(ctx context.Context, args map[string]any) (string, refin
 		}
 		return "constraint recorded", refineOutcome{kind: refineConstrained, reason: reason}, nil
 	}
+	if r.revision != nil {
+		return r.submitRevision(ctx, args)
+	}
 	list, ok := args["files"].([]any)
 	if !ok || len(list) == 0 || len(args) != 1 {
 		return refineInvalidShape, refineOutcome{kind: refineInvalid, diagnostic: refineInvalidShape}, nil
@@ -1191,7 +1237,11 @@ func (r *refine) submit(ctx context.Context, args map[string]any) (string, refin
 		return "", refineOutcome{}, err
 	}
 
-	text, out, err := r.check(ctx, attempt, paths)
+	return r.checkSubmission(ctx, attempt, paths, paths)
+}
+
+func (r *refine) checkSubmission(ctx context.Context, attempt int, writes, touched []string) (string, refineOutcome, error) {
+	text, out, err := r.check(ctx, attempt, writes, touched)
 	if err == nil {
 		return text, out, nil
 	}
@@ -1258,7 +1308,7 @@ func (r *refine) refused(attempt int, gate, text string) (string, refineOutcome,
 // check formats and checks the accumulated candidate in the scratch checkout. A *sys.Error is
 // a diagnostic for the model (refinement_constraint: unsupported work); anything else ends
 // the run.
-func (r *refine) check(ctx context.Context, attempt int, paths []string) (string, refineOutcome, error) {
+func (r *refine) check(ctx context.Context, attempt int, paths, touched []string) (string, refineOutcome, error) {
 	for _, command := range r.cfg.Fix {
 		res, err := r.s.Run(command, r.scratch, sys.Options{KillGroupOnExit: true})
 		if err != nil {
@@ -1275,17 +1325,23 @@ func (r *refine) check(ctx context.Context, attempt int, paths []string) (string
 	if err != nil {
 		return "", refineOutcome{}, err
 	}
-	if err := sharedStepCollision(r.scratch, r.slug, r.cfg); err != nil {
+	if r.revision == nil {
+		if err := sharedStepCollision(r.scratch, r.slug, r.cfg); err != nil {
+			return "", refineOutcome{}, err
+		}
+	} else if err := r.checkRevisionPackage(candidate, touched); err != nil {
 		return "", refineOutcome{}, err
 	}
 	if err := bindingCollision(ctx, r.scratch, r.slug, r.s, r.scratchD.Tools); err != nil {
 		return "", refineOutcome{}, err
 	}
-	if !slices.Equal(candidate.Acceptance, r.intent.Acceptance) {
-		return "", refineOutcome{}, refineConstraint(refineTopology)
-	}
-	if key, known := refineModelKey(candidate.Model); known && key != refineOriginalModel(r.intent.Model) {
-		return "", refineOutcome{}, refineConstraint(refineTopology)
+	if r.revision == nil {
+		if !slices.Equal(candidate.Acceptance, r.intent.Acceptance) {
+			return "", refineOutcome{}, refineConstraint(refineTopology)
+		}
+		if key, known := refineModelKey(candidate.Model); known && key != refineOriginalModel(r.intent.Model) {
+			return "", refineOutcome{}, refineConstraint(refineTopology)
+		}
 	}
 	// Unparseable Model metadata is a correctable lint failure, not proof of model removal.
 	// Readiness rejects it before any candidate can publish.
@@ -1299,18 +1355,38 @@ func (r *refine) check(ctx context.Context, attempt int, paths []string) (string
 		return "", refineOutcome{}, err
 	}
 	for _, p := range changed {
-		if !slices.Contains(paths, p) {
+		if !slices.Contains(touched, p) {
 			return "", refineOutcome{}, refineConstraint("A fixer changed files outside the submitted correction.")
 		}
 	}
 
 	checks := r.acceptanceChecks()
+	if r.revision != nil {
+		checks.proposed, checks.submissions, checks.request = r.proposed, attempt, r.in.Request
+		if text, _, tooLarge := checks.scopeRefusal(); tooLarge {
+			return r.refused(attempt, scopeGate, text)
+		}
+		if text, err := checks.stepSelfcheck(ctx); err != nil {
+			return "", refineOutcome{}, err
+		} else if text != "" {
+			return r.refused(attempt, "step_selfcheck", text)
+		}
+	}
 	hash, err := checks.packageHash()
 	if err != nil {
 		return "", refineOutcome{}, err
 	}
 	if confirmed, ok := checks.contractRefused[hash]; ok {
 		return r.refused(attempt, contractGate, contractFeedback(confirmed))
+	}
+	if r.revision != nil {
+		text, out, err := checks.staticChecks(ctx, hash)
+		if err != nil {
+			return "", refineOutcome{}, err
+		}
+		if out.kind == outInvalid {
+			return r.refused(attempt, staticGate, text)
+		}
 	}
 	acknowledged := r.observed != nil && r.scratchD.Current(r.s, r.slug, r.observed)
 	ready := r.observed
@@ -1352,6 +1428,17 @@ func (r *refine) check(ctx context.Context, attempt int, paths []string) (string
 
 	changes := map[string]string{}
 	for _, p := range paths {
+		if r.revision != nil {
+			f, err := readRevisionFile(r.scratch, p)
+			if err != nil || !f.present {
+				return "", refineOutcome{}, refineConstraint("A fixer removed or changed the file type of " + p)
+			}
+			if before := r.revision.owned[p]; before.present && before.mode != f.mode {
+				return "", refineOutcome{}, refineConstraint("A fixer changed permissions on " + p)
+			}
+			changes[p] = string(f.data)
+			continue
+		}
 		b, err := os.ReadFile(filepath.Join(r.scratch, p))
 		if err != nil {
 			return "", refineOutcome{}, err
@@ -1419,6 +1506,9 @@ func refineOriginalModel(m *project.ModelSpec) string {
 // an error or interrupt it puts back this run's own replacements and the approval; a file
 // changed by anyone else is never overwritten.
 func (r *refine) publish(ctx context.Context, changes map[string]string, ready *verify.Ready) error {
+	if r.revision != nil {
+		return r.publishRevision(ctx, changes, ready)
+	}
 	if err := r.saveText("publish", changes); err != nil {
 		return err
 	}
@@ -1473,24 +1563,37 @@ func (r *refine) replace(ctx context.Context, changes map[string]string, ready *
 		}
 	}
 	if r.approved {
-		approval, approved, err := refineReadApproval(r.root, r.slug)
-		if err != nil {
-			return err
-		}
-		index, err := refineIndexDigest(r.indexPath)
-		if err != nil {
-			return err
-		}
-		if !approved || !bytes.Equal(approval, r.approval) || index != r.index || r.repo.Head() != r.head {
-			return refineStale()
-		}
-		if err := os.Rename(project.ApprovalPath(r.root, r.slug), filepath.Join(r.evidence, "revoked-approval.json")); err != nil {
-			return err
-		}
-		if err := interrupted(ctx, r.s); err != nil {
+		if err := r.revokeApproval(ctx); err != nil {
 			return err
 		}
 	}
+	return r.publishRecords(ctx, ready)
+}
+
+func (r *refine) revokeApproval(ctx context.Context) error {
+	if r.revision != nil {
+		if err := r.checkRevisionApproval(); err != nil {
+			return err
+		}
+	}
+	approval, approved, err := refineReadApproval(r.root, r.slug)
+	if err != nil {
+		return err
+	}
+	index, err := refineIndexDigest(r.indexPath)
+	if err != nil {
+		return err
+	}
+	if !approved || !bytes.Equal(approval, r.approval) || index != r.index || r.repo.Head() != r.head {
+		return refineStale()
+	}
+	if err := os.Rename(project.ApprovalPath(r.root, r.slug), filepath.Join(r.evidence, "revoked-approval.json")); err != nil {
+		return err
+	}
+	return interrupted(ctx, r.s)
+}
+
+func (r *refine) publishRecords(ctx context.Context, ready *verify.Ready) error {
 	if err := r.rd.RecordPass(r.s, r.slug, ready); err != nil {
 		return err
 	}

@@ -137,7 +137,12 @@ func TestRequireRunner(t *testing.T) {
 
 	err := verify.RequireRunner(ctx, session(root), tools, root, cfg("echo broken runner; exit 3"))
 	e := sysError(t, err, "environment", "acceptance_unavailable")
-	if want := "the runner check failed with status 3; fix commands.acceptance.run in .kogen/project.yaml"; e.Exit != 3 || e.Detail != want || !equalStrings(e.Lines, []string{"broken runner"}) {
+	wantLines := []string{
+		"broken runner",
+		"commands.acceptance.run: echo broken runner; exit 3",
+		"next: fix commands.acceptance.run in .kogen/project.yaml (commit the change) so it exits 0 on a feature with no scenarios, then rerun the command that was refused",
+	}
+	if want := "the runner check failed with status 3; fix commands.acceptance.run in .kogen/project.yaml"; e.Exit != 3 || e.Detail != want || !equalStrings(e.Lines, wantLines) {
 		t.Errorf("verify.RequireRunner: want exit 3 %q with the output as lines, got exit %d %q %q", want, e.Exit, e.Detail, e.Lines)
 	}
 

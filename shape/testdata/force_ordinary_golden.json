@@ -1,16 +1,16 @@
 {
   "refine/chat": [
     {
-      "bytes": 34851,
-      "body_sha256": "1f1324772e503ee27fa8070831f98dacd11747ac95e71286215a868aa1f6ac0e",
+      "bytes": 33423,
+      "body_sha256": "9bb6a45a7276440c7b047b1539823eafb03c525adc57f7e4400abaab23354c3b",
       "headers": {
         "Accept": "application/json",
         "Content-Type": "application/json"
       }
     },
     {
-      "bytes": 35896,
-      "body_sha256": "c7c03c427b738304d3ce05784b78cd42c436949d525c9035fd00564d64615e15",
+      "bytes": 34468,
+      "body_sha256": "eb68ab4dfba9796b9be55e67ef5ca024aa1ac7a12442781c84a1a49555ef62c9",
       "headers": {
         "Accept": "application/json",
         "Content-Type": "application/json"
@@ -19,8 +19,8 @@
   ],
   "refine/responses": [
     {
-      "bytes": 34843,
-      "body_sha256": "a3553b969fd56e0b0d319dabdebc8fdbf0a45301846f372425d5c66ade4c7b94",
+      "bytes": 33415,
+      "body_sha256": "8520dc3024cdc609fe3aa2669368dc3c3e7bcf4b44ffa7de2f5fc79bedb60835",
       "headers": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer access",
@@ -30,8 +30,8 @@
       }
     },
     {
-      "bytes": 35844,
-      "body_sha256": "61db2e568b368fb25d6b45217a085e3e8db387fc15fa927c426a1910d1b9618f",
+      "bytes": 34416,
+      "body_sha256": "307725fb679dd76cebb43cad4f6fa08dd2ba031dad0e3a27ad3b8412d4d84074",
       "headers": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer access",

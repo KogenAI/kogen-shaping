@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
 )
 
 func TestRecommendedQuestionBecomesAssumption(t *testing.T) {
@@ -40,21 +42,21 @@ func TestDecisionSettledSourcesAndConflict(t *testing.T) {
 	}
 }
 
-func TestFailedSessionClearsQuestionsBeforeFreshSession(t *testing.T) {
+func TestFailedSessionWithQuestionsButNoCheckpointRefusesFreshSession(t *testing.T) {
 	f := newShpFx(t)
 	path := ".kogen/local/shaping/is-even/questions.json"
-	second, seeded, observed, carried := false, false, false, false
+	const retained = "stale\n"
+	resuming, seeded, called := false, false, false
 	f.Prov.route = func(req map[string]any) *shpStep {
+		if resuming {
+			called = true
+		}
 		if contractKind(req) != "" || decisionRequest(req) || literalRequest(req) {
 			return nil
 		}
-		if !second && !seeded {
-			f.write(path, "stale\n")
+		if !resuming && !seeded {
+			f.write(path, retained)
 			seeded = true
-		}
-		if second && !observed {
-			carried = f.exists(path)
-			observed = true
 		}
 		step := shpAnswer()
 		return &step
@@ -64,9 +66,14 @@ func TestFailedSessionClearsQuestionsBeforeFreshSession(t *testing.T) {
 		t.Fatal("first session did not fail")
 	}
 	f.newSession()
-	second = true
-	_, _ = f.shape("Add calc.is_even(n).")
-	if !observed || carried {
-		t.Fatalf("second session observed=%v carried=%v", observed, carried)
+	resuming = true
+	exit, err = f.shape("Add calc.is_even(n).")
+	se, ok := sys.AsError(err)
+	if exit != 1 || !ok || se.Class != "shape" || se.Reason != "question_custody_missing" || called {
+		t.Fatalf("exit %d, err %v, provider called %v", exit, err, called)
+	}
+	after, err := os.ReadFile(filepath.Join(f.Root, path))
+	if err != nil || string(after) != retained {
+		t.Fatalf("retained questions changed: %q, %v", after, err)
 	}
 }

@@ -79,6 +79,9 @@ func approveRun(ctx context.Context, s *sys.Session, in ApproveInput) (int, erro
 		return 0, err
 	}
 	defer lock.Release()
+	if err := recoverRevision(repo.Dir, in.Slug); err != nil {
+		return 0, err
+	}
 	return approveLocked(ctx, s, in, repo)
 }
 

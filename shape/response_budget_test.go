@@ -158,7 +158,7 @@ func TestShapeBudgetRolesShape(t *testing.T) {
 		f.remove(".kogen/local/readiness/is-even.json")
 		obs := observeDeadlines(f.Client)
 		f.newSession()
-		if _, err := Refine(context.Background(), f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash0, Request: "Clarify the draft.", Client: f.Client}); err != nil {
+		if _, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0, Request: "Clarify the draft.", Client: f.Client}); err != nil {
 			t.Fatal(err)
 		}
 		obs.wantThirtyMinutes(t, len(f.Prov.requests()))
@@ -173,7 +173,7 @@ func TestShapeBudgetRolesShape(t *testing.T) {
 		f.remove(".kogen/local/readiness/is-even.json")
 		f.Client.Now = clock.Now
 		f.newSession()
-		_, err := Refine(context.Background(), f.S, RefineInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash0, Request: "Clarify the draft.", Client: f.Client})
+		_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0, Request: "Clarify the draft.", Client: f.Client})
 		if e, ok := sys.AsError(err); !ok || e.Class != "provider" || e.Reason != "unavailable" || e.Exit != 4 {
 			t.Fatalf("err %v, want provider/unavailable (exit 4)", err)
 		}

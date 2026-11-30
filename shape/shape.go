@@ -4,10 +4,12 @@
 package shape
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -38,6 +40,7 @@ import (
 type ShapeInput struct {
 	Project     string // a directory inside the project's repository; empty: the session's directory
 	Slug        string // valid by the caller (3 to 48 lowercase letters, digits and dashes)
+	Revise      string // optional full SHA-256 of the existing ready package
 	Request     string // the request or the answers: never empty
 	RequestPath string // the absolute path it was read from; empty for standard input
 	// Tools are Kogen's own Node, Quint and Cucumber. When zero they come from InstallRoot.
@@ -61,7 +64,7 @@ func (in ShapeInput) tools() verify.Tools {
 // Shape is `kogen intent shape`: the shaper model turns the request into an Intent whose
 // readiness Kogen has checked, or asks numbered UI/UX questions (exit 5), or reports that the
 // request needs a protected edit (exit 1). Nothing is written before a valid submission,
-// shaping never approves or builds, and it holds no Build lock. Refusals are *sys.Error and
+// shaping never approves or builds. Revision and recovery share the Build lock. Refusals are *sys.Error and
 // an interrupt is *sys.Interrupted; exit is also set to the matching exit code then.
 func Shape(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err error) {
 	exit, err = shapeRun(ctx, s, in)
@@ -88,7 +91,43 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		return 0, err
 	}
 	root, slug := repo.Dir, in.Slug
+	if in.Revise != "" {
+		return reviseShape(ctx, s, in, repo)
+	}
+	lock, err := lockShapeRecovery(repo, s, slug)
+	if err != nil {
+		return 0, err
+	}
+	if lock != nil {
+		defer lock.Release()
+	}
 	stateDir := filepath.Join(root, ".kogen/local/shaping", slug)
+	if _, err := revisionParents(root, ".kogen/local/shaping/"+slug); err != nil {
+		return 0, questionCustody("invalid", "the saved question checkpoint directory is unsafe")
+	}
+	st, err := readState(stateDir)
+	if err != nil {
+		return 0, questionCustody("invalid", "the saved question checkpoint cannot be read")
+	}
+	if st == nil {
+		if _, err := os.Lstat(filepath.Join(stateDir, questionsFile)); err == nil {
+			return 0, questionCustody("missing", "pending questions have no state checkpoint")
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return 0, err
+		}
+	}
+	cfg, err := project.LoadConfig(root)
+	if err != nil {
+		return 0, err
+	}
+	if st != nil {
+		if err := st.validateQuestionCheckpoint(s, root, slug, cfg); err != nil {
+			return 0, err
+		}
+		if _, err := readLedger(stateDir); err != nil {
+			return 0, questionCustody("invalid", "the saved decision ledger cannot be read: "+err.Error())
+		}
+	}
 	// A shaping record directory makes an Intent a Shape draft. This run's own evidence
 	// creates the directory, so whether one existed is read before that.
 	hadRecord := shapingRecordDir(root, slug)
@@ -119,10 +158,6 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	}()
 	ev.Record(agent.BudgetEvent(in.Client))
 
-	cfg, err := project.LoadConfig(root)
-	if err != nil {
-		return 0, err
-	}
 	if !cfg.AcceptanceConfigured() {
 		return 0, sys.Fail("environment", "acceptance_unconfigured", "set commands.acceptance in .kogen/project.yaml", 3)
 	}
@@ -138,10 +173,6 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		}
 	}
 	if err := provider.RequireLogin(s.Getenv("HOME"), ShapeRoles(cfg)); err != nil {
-		return 0, err
-	}
-	st, err := readState(stateDir)
-	if err != nil {
 		return 0, err
 	}
 	if path := untrackedRequestPath(repo, root, in.RequestPath); path != "" {
@@ -186,10 +217,8 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 			"head": origin.Head, "tree": origin.Tree, "configuration": origin.Configuration,
 		}}
 	} else {
-		if ledger, err = readLedger(stateDir); err != nil {
-			return 0, err
-		}
-		if err := st.answer(in.Request); err != nil {
+		ledger = &decisionLedger{}
+		if err := st.answerPending(in.Request); err != nil {
 			return 0, err
 		}
 		answering = true
@@ -203,6 +232,13 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 			return 0, err
 		}
 		return printQuestions(s, slug, missing), nil
+	}
+	// Keep the validated complete answer with the boundary before inference. A failed
+	// continuation can then retry from that same boundary without losing the answer.
+	if answering {
+		if err := saveState(stateDir, st); err != nil {
+			return 0, err
+		}
 	}
 	// The Studio rules are loaded for every run, before any readiness work or model call, and
 	// never held between runs.
@@ -235,6 +271,15 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 		dropInvented: true}
+	if answering {
+		currentConfig, err := project.LoadConfig(root)
+		if err != nil {
+			return 0, err
+		}
+		if err := st.validateQuestionCheckpoint(s, root, slug, currentConfig); err != nil {
+			return 0, err
+		}
+	}
 	return sh.shape(ctx, st)
 }
 
@@ -321,6 +366,8 @@ type state struct {
 	SourcePath string
 	Origin     map[string]any
 	Rounds     []map[string]any
+	Transcript []any
+	Checkpoint *questionCheckpoint
 }
 
 func (st *state) toMap() map[string]any {
@@ -328,27 +375,49 @@ func (st *state) toMap() map[string]any {
 	for i, r := range st.Rounds {
 		rounds[i] = r
 	}
-	return map[string]any{"request": st.Request, "source_path": st.SourcePath, "origin": st.Origin, "rounds": rounds}
+	m := map[string]any{"request": st.Request, "source_path": st.SourcePath, "origin": st.Origin, "rounds": rounds}
+	if st.Transcript != nil {
+		m["transcript"] = st.Transcript
+	}
+	if st.Checkpoint != nil {
+		m["checkpoint"] = st.Checkpoint
+	}
+	return m
 }
 
 func readState(dir string) (*state, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	path := filepath.Join(dir, "state.json")
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return nil, fmt.Errorf("unsafe question checkpoint %s", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
 	var doc struct {
-		Request    string           `json:"request"`
-		SourcePath string           `json:"source_path"`
-		Origin     map[string]any   `json:"origin"`
-		Rounds     []map[string]any `json:"rounds"`
+		Request    string              `json:"request"`
+		SourcePath string              `json:"source_path"`
+		Origin     map[string]any      `json:"origin"`
+		Rounds     []map[string]any    `json:"rounds"`
+		Transcript []any               `json:"transcript"`
+		Checkpoint *questionCheckpoint `json:"checkpoint"`
 	}
-	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "state.json"), err)
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &state{Request: doc.Request, SourcePath: doc.SourcePath, Origin: doc.Origin, Rounds: doc.Rounds}, nil
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: unexpected data after the question checkpoint", path)
+	}
+	return &state{Request: doc.Request, SourcePath: doc.SourcePath, Origin: doc.Origin, Rounds: doc.Rounds, Transcript: doc.Transcript, Checkpoint: doc.Checkpoint}, nil
 }
 
 func saveState(dir string, st *state) error {
@@ -358,15 +427,34 @@ func saveState(dir string, st *state) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
+	if st.Checkpoint != nil {
+		digest, err := st.checkpointDigest()
+		if err != nil {
+			return err
+		}
+		st.Checkpoint.Digest = digest
+	}
 	b, err := project.EncodeJSON(st.toMap())
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "state.json")
-	if err := os.WriteFile(path, b, 0o666); err != nil {
+	// A failed or interrupted checkpoint update must not truncate the last good state.
+	f, err := os.CreateTemp(dir, "state.json.*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = f.Write(b); err == nil {
+		err = durable.Sync(f)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, "state.json"))
 }
 
 func questionsOf(round map[string]any) []map[string]any {
@@ -460,6 +548,24 @@ func (st *state) answer(input string) error {
 	return nil
 }
 
+// Do not append a second application of a complete answer when an invocation is retried.
+func (st *state) answerPending(input string) error {
+	if len(st.unanswered()) != 0 {
+		return st.answer(input)
+	}
+	last := len(st.Rounds) - 1
+	saved := st.Rounds[last]
+	if err := st.answer(input); err != nil {
+		return err
+	}
+	answers := answersOf(st.Rounds[last])
+	st.Rounds[last] = saved
+	if !maps.Equal(answersOf(saved), answers) {
+		return sys.Fail("shape", "question_answer_changed", "this round already has a saved complete answer. Retry with the same answers to continue the saved conversation", 1)
+	}
+	return nil
+}
+
 func parseAnswers(input string) (map[string]string, error) {
 	given := map[string]string{}
 	for _, line := range strings.Split(input, "\n") {
@@ -510,6 +616,22 @@ func (st *state) unanswered() []numbered {
 		}
 	}
 	return out
+}
+
+// completeAnswer renders the validated, accumulated answers once at the conversation boundary.
+func completeAnswer(round map[string]any) string {
+	answers := answersOf(round)
+	var lines []string
+	for i, q := range questionsOf(round) {
+		answer := textOf(answers[strconv.Itoa(i+1)])
+		if letterAnswer.MatchString(answer) {
+			label := textOf(optionsOf(q)[int(answer[0]-'a')]["label"])
+			lines = append(lines, fmt.Sprintf("%d: %s (answer: %d: %s)", i+1, label, i+1, answer))
+		} else {
+			lines = append(lines, fmt.Sprintf("answer: %d: %s", i+1, answer))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // questionsFile is `.kogen/local/shaping/<slug>/questions.json`, beside state.json: the pending
@@ -643,6 +765,7 @@ type original struct {
 
 // shaping is one run of the shaper conversation.
 type shaping struct {
+	transcript       []any // native conversation at the pending question boundary
 	unpassableResult *completedUnpassable
 	// controlRun and controlBound are seams for tests: the runner of the unpassable control command
 	// and the bound it runs under. Nil and zero are the session's run and unpassableBound.
@@ -865,9 +988,19 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	sh.started = sh.ev.clock()
 	t0 := sh.started
 	role := sh.role
-	restored, err := sh.restoreDraftHelpers()
-	if err != nil {
-		return 0, err
+	var restored []string
+	if st.Checkpoint != nil {
+		st.Checkpoint.Memory.restore(sh)
+		restored = sortedKeys(sh.proposed)
+		if err := sh.keepProposals(); err != nil {
+			return 0, err
+		}
+	} else {
+		var err error
+		restored, err = sh.restoreDraftHelpers()
+		if err != nil {
+			return 0, err
+		}
 	}
 
 	defs := ShaperToolDefinitions(sh.mainTools()...)
@@ -890,7 +1023,13 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	sh.earlier = roundsText(st.Rounds)
 	sh.rounds = st.Rounds
 	input := []any{map[string]any{"role": "user", "content": blocks}}
-	sh.window = newShapeWindow(sh.root, sh.slug, input)
+	if sh.ext == nil && len(st.Rounds) > 0 {
+		input = append(slices.Clone(st.Transcript), map[string]any{"role": "user", "content": completeAnswer(st.Rounds[len(st.Rounds)-1])})
+	}
+	sh.window = newShapeWindow(sh.root, sh.slug, input[:1])
+	if st.Checkpoint != nil {
+		st.Checkpoint.Memory.restoreWindow(sh.window)
+	}
 	sh.cacheID = startConversation(sh.ev, "shape")
 	sh.rd.BeforeRecord = func() error { return sh.window.validate(sh.root) }
 	sh.rd.Gate = func(ready *verify.Ready) error {
@@ -916,7 +1055,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		}
 	} else {
 		var usage provider.Usage
-		res, usage, err = sh.converse(ctx, input)
+		res, usage, err = sh.converse(ctx, input, st.Checkpoint != nil)
 		if err != nil {
 			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
 				return 0, sh.providerFailed(e)
@@ -976,6 +1115,12 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	case outQuestions:
 		round := map[string]any{"questions": questionList(res.questions), "answers": map[string]any{}}
 		st.Rounds = append(st.Rounds, round)
+		if sh.ext == nil {
+			st.Transcript = sh.transcript
+		}
+		if err := sh.captureQuestionCheckpoint(st); err != nil {
+			return 0, err
+		}
 		if err := saveState(sh.stateDir, st); err != nil {
 			return 0, err
 		}
@@ -1065,7 +1210,7 @@ func (sh *shaping) providerFailed(e *sys.Error) error {
 func (sh *shaping) budgetValue() time.Duration { return budgetOr(sh.budget) }
 
 // converse runs until a valid submission or the invalid-submission budget ends (SHP-4, SHP-8).
-func (sh *shaping) converse(ctx context.Context, input []any) (outcome, provider.Usage, error) {
+func (sh *shaping) converse(ctx context.Context, input []any, resume bool) (outcome, provider.Usage, error) {
 	var usage provider.Usage
 	turns := newTurns("shape")
 	defer func() { shapeTurnCounts(turns, sh.ev, &sh.requests, sh.budgetValue(), sh.sinceStart) }()
@@ -1098,8 +1243,10 @@ func (sh *shaping) converse(ctx context.Context, input []any) (outcome, provider
 		if err != nil {
 			return outcome{}, usage, err
 		}
-		input = append(input, map[string]any{"role": "user", "content": "Cumulative proposal manifest: " + string(enc)},
-			map[string]any{"role": "user", "content": budgetLineFor(sh.budgetValue(), sh.sinceStart())})
+		if !resume {
+			input = append(input, map[string]any{"role": "user", "content": "Cumulative proposal manifest: " + string(enc)},
+				map[string]any{"role": "user", "content": budgetLineFor(sh.budgetValue(), sh.sinceStart())})
+		}
 		event, err := selectionEvent(input, manifest, sh.measure)
 		if err != nil {
 			return outcome{}, usage, err
@@ -1111,6 +1258,19 @@ func (sh *shaping) converse(ctx context.Context, input []any) (outcome, provider
 			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 		}, sh.cacheID)
 		turns.apply(&req)
+		if resume {
+			// The first request must include the exact saved prefix and applied answer.
+			// Do not compact it into a new handoff before it has reached the model.
+			size, err := tools.Measure(sh.client.Body(req), req.Role)
+			if err != nil {
+				return outcome{}, usage, err
+			}
+			if !size.Fits {
+				return outcome{}, usage, sys.Fail("shape", "question_custody_too_large",
+					"the saved transcript and complete answer exceed the model input limit. Keep the checkpoint and use a new Intent slug if you need to start a fresh conversation.", 1)
+			}
+			resume = false
+		}
 		input, err = sh.window.prepare(windowPrep{role: req.Role,
 			root: sh.root, ev: sh.ev, progress: sh.progress,
 			render: func(items []any) map[string]any { r := req; r.Input = items; return sh.client.Body(r) },
@@ -1245,6 +1405,9 @@ func (sh *shaping) converse(ctx context.Context, input []any) (outcome, provider
 			last = lastSubmission{kind: outObservations, attempt: sh.submissions, path: sh.lastObservationsPath}
 			sh.ev.NextAttempt()
 		case result.kind == outBlocked, result.kind == outQuestions, result.kind == outReady:
+			if result.kind == outQuestions {
+				sh.transcript = slices.Clone(input)
+			}
 			return result, usage, nil
 		case toolFree:
 			if shapeAnswerLimit(sinceSubmit) {
