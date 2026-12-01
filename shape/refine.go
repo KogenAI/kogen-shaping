@@ -1278,6 +1278,38 @@ func (r *refine) acceptanceChecks() *shaping {
 	return r.checks
 }
 
+// contractReviewSource reads only the bound receipt at the existing source location.
+// The current correction may be read as a diagnostic, but never grounds a finding.
+func (r *refine) contractReviewSource() (contractReviewSource, error) {
+	input := contractReviewSource{correction: r.correction.Text}
+	if r.source == nil {
+		return input, nil
+	}
+	if err := project.ValidateSource(r.source); err != nil {
+		return input, err
+	}
+	refused := sys.Fail("candidate", "source_provenance_changed",
+		"source provenance custody missing, changed or unsafe: "+r.source.Path+" (expected SHA-256 "+r.source.SHA256+")", 1)
+	path := filepath.ToSlash(filepath.Join(".kogen/local/provenance", r.slug, "current.json"))
+	file, err := readRevisionFile(r.root, path)
+	if err != nil || !file.present || file.mode != 0o600 || ContentHash(file.data) != r.source.SHA256 {
+		return input, refused
+	}
+	var receipt struct {
+		Request project.SourceRequest
+		Rounds  []map[string]any
+	}
+	dec := json.NewDecoder(bytes.NewReader(file.data))
+	dec.UseNumber()
+	if err := dec.Decode(&receipt); err != nil || ContentHash([]byte(receipt.Request.Text)) != receipt.Request.SHA256 {
+		return input, refused
+	}
+	input.request = receipt.Request.Text
+	input.earlier = roundsText(receipt.Rounds)
+	input.exactRequest = true
+	return input, nil
+}
+
 // refusal is the text Shape returns to its shaper when the err of a candidate's readiness check
 // is one of its acceptance gates' refusals; false for any other error.
 func refusal(err error) (string, bool) {
@@ -1459,7 +1491,11 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 	}
 	if !acknowledged && !checks.contractChecked[hash] {
 		checks.ready = ready
-		confirmed, err := checks.contractCheck(ctx, hash, observations)
+		source, err := r.contractReviewSource()
+		if err != nil {
+			return "", refineOutcome{}, err
+		}
+		confirmed, err := checks.contractCheckWithSource(ctx, hash, observations, source)
 		if _, edited := r.proposed[project.IntentDir(r.slug)+"/controls.json"]; err == nil && confirmed.empty() && edited {
 			// A controls.json edit is judged by the wrong-implementation run of Shape's checks.
 			confirmed, err = r.controlsEditCheck(ctx, hash)

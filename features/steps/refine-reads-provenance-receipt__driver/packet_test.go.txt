@@ -1,0 +1,32 @@
+package shape
+
+import (
+ "context"
+ "encoding/json"
+ "os"
+ "testing"
+
+ "github.com/KogenAI/kogen-coordinator/project"
+)
+
+// Capture through public ShapeInput.Revise, not the private packet renderer.
+func TestReceiptRevisionPacketObservation(t *testing.T) {
+ f := newRefFx(t, refOpts{}, refSubmit("c1", refIntentPath, refTitled))
+ cfg, err := project.LoadConfig(f.Root)
+ if err != nil { t.Fatal(err) }
+ origin, err := project.CaptureOrigin(f.Root, cfg)
+ if err != nil { t.Fatal(err) }
+ err = project.CaptureSource(f.Root, shpSlug, cfg, project.ShapeSource{
+  Request: "Add calc.is_even(n).\n", Origin: origin,
+  Rounds: []map[string]any{{"questions": []any{map[string]any{"question": "What is the display limit?"}}, "answers": map[string]any{"1": "Preserve the current 400-byte limit."}}},
+ })
+ if err != nil { t.Fatal(err) }
+ f.newSession()
+ if exit, err := Approve(context.Background(), f.S, ApproveInput{Project:f.Root, Tools:fixtureTools(f.S), Slug:shpSlug, Hash:f.hash0}); err != nil || exit != 0 { t.Fatalf("approve: exit %d, %v", exit, err) }
+ if exit, err := f.refine(f.hash0); err != nil || exit != 0 { t.Fatalf("revision: exit %d, %v\n%s",exit,err,f.Stderr) }
+ reviews := f.Prov.contractRequests()
+ if len(reviews) != 1 { t.Fatalf("independent review calls = %d, want one",len(reviews)) }
+ b, err := json.Marshal(map[string]string{"packet":shpBody(reviews[0])})
+ if err != nil { t.Fatal(err) }
+ if err := os.WriteFile(os.Getenv("RECEIPT_PACKET_OUT"),b,0600); err != nil { t.Fatal(err) }
+}

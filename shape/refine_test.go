@@ -2060,3 +2060,101 @@ func TestRefineRefusesAnInvalidControlsReplacement(t *testing.T) {
 	refText(t, "controls", f.read(refControlsPath), before)
 	shpContains(t, "feedback", shpOutputs(f.Prov.requests()[1])["c1"], "controls.json")
 }
+
+func bindRevisionReviewFixture(t *testing.T, f *refFx, request string, rounds []map[string]any) {
+	t.Helper()
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, err := project.CaptureOrigin(f.Root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := project.CaptureSource(f.Root, shpSlug, cfg, project.ShapeSource{Request: request, Origin: origin, Rounds: rounds}); err != nil {
+		t.Fatal(err)
+	}
+	f.newSession()
+	if exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Hash: f.hash0}); err != nil || exit != 0 {
+		t.Fatalf("approve fixture: exit %d, %v", exit, err)
+	}
+}
+
+func TestRevisionContractReviewKeepsTheExactBoundRequestAndAnswers(t *testing.T) {
+	parallel(t)
+	const correction = "Clarify only the existing draft; preserve its executable contract."
+	const request = "Add calc.is_even(n).\n"
+	const question = "What is the display limit?"
+	const answer = "Preserve the current 400-byte limit."
+	for _, bound := range []bool{true, false} {
+		name := "legacy"
+		if bound {
+			name = "bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRefFx(t, refOpts{approved: !bound}, refSubmit("c1", refIntentPath, refTitled))
+			wantRequest, wantAnswers := "", "none"
+			if bound {
+				bindRevisionReviewFixture(t, f, request, []map[string]any{{
+					"questions": []any{map[string]any{"question": question}},
+					"answers":   map[string]any{"1": answer},
+				}})
+				wantRequest = request
+				wantAnswers = "Round 1:\n1. " + question + "\n   answer: 1: " + answer
+			}
+			if exit, err := f.refine(f.hash0); err != nil || exit != 0 {
+				t.Fatalf("revision: exit %d, %v", exit, err)
+			}
+			reviews := f.Prov.contractRequests()
+			if len(reviews) != 1 {
+				t.Fatalf("independent review requests = %d, want 1", len(reviews))
+			}
+			packet := shpBody(reviews[0])
+			section := func(name string) string {
+				t.Helper()
+				_, after, found := strings.Cut(packet, "\n\n# "+name+"\n\n")
+				if !found {
+					t.Fatalf("missing section %q in independent packet", name)
+				}
+				value, _, _ := strings.Cut(after, "\n\n# ")
+				return value
+			}
+			shpEq(t, "exact original request", section("Request"), wantRequest)
+			shpEq(t, "recorded questions and answers", section("Questions and answers"), wantAnswers)
+			shpEq(t, "separate correction", section("Operator correction (diagnostic only)"), correction)
+		})
+	}
+}
+
+func TestRevisionContractReviewDoesNotGroundCorrectionOnlyLiteral(t *testing.T) {
+	parallel(t)
+	const bound = "/frozen-authorized"
+	const correctionOnly = "/correction-unapproved"
+	proposed := refTitled + "\nThe candidate uses " + bound + " and " + correctionOnly + ".\n"
+	f := newRefFx(t, refOpts{}, refSubmit("c1", refIntentPath, proposed), refSubmit("c2", refIntentPath, refTitled))
+	bindRevisionReviewFixture(t, f, "Keep the existing request with "+bound+".\n", nil)
+	f.Prov.contract = []shpStep{shpAnswer(shpCall("contract-review", SubmitContractReviewTool, map[string]any{
+		"findings": []any{}, "environment": []any{}, "invented": []any{
+			map[string]any{"scenario": "", "literal": bound, "why": "scope check"},
+			map[string]any{"scenario": "", "literal": correctionOnly, "why": "scope check"},
+		},
+	}))}
+	f.newSession()
+	exit, err := Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0,
+		Request: "Diagnostic note mentioned " + correctionOnly + ".", Client: f.Client,
+	})
+	if err != nil || exit != 0 {
+		t.Fatalf("revision: exit %d, %v", exit, err)
+	}
+	reqs := f.Prov.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("revision requests = %d, want a refusal then a corrected submission", len(reqs))
+	}
+	feedback := shpOutputs(reqs[1])["c1"]
+	shpContains(t, "invented-literal refusal", feedback, correctionOnly)
+	if strings.Contains(feedback, bound) {
+		t.Fatalf("bound literal should remain grounded; refusal: %s", feedback)
+	}
+	shpEq(t, "unsupported scope stayed out of the published package", f.read(refIntentPath), refTitled)
+}

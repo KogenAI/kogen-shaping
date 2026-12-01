@@ -579,13 +579,21 @@ func contractEvent(hash, result, reason string, findings, evidenced, confirmed i
 	return event
 }
 
-// contractReviewInput is the user message of the review: the slug and the sections, each
-// content without its trailing newlines.
-func contractReviewInput(slug string, sections [][2]string) string {
+type contractReviewSource struct {
+	request, earlier, correction string
+	exactRequest                 bool
+}
+
+// contractReviewInput trims trailing newlines from each section except an exact bound Request.
+func contractReviewInput(slug string, sections [][2]string, exactRequest bool) string {
 	var b strings.Builder
 	b.WriteString("Slug: " + slug)
 	for _, s := range sections {
-		b.WriteString("\n\n# " + s[0] + "\n\n" + strings.TrimRight(s[1], "\n"))
+		body := s[1]
+		if !exactRequest || s[0] != "Request" {
+			body = strings.TrimRight(body, "\n")
+		}
+		b.WriteString("\n\n# " + s[0] + "\n\n" + body)
 	}
 	return b.String()
 }
@@ -625,6 +633,10 @@ func (sh *shaping) contractRefusal(hash string) (string, outcome, bool) {
 // evidence for, to the confirmation. It returns the item lines of the confirmed findings, nil
 // when the candidate may go on.
 func (sh *shaping) contractCheck(ctx context.Context, hash, observations string) (contractConfirmed, error) {
+	return sh.contractCheckWithSource(ctx, hash, observations, contractReviewSource{request: sh.request, earlier: sh.earlier})
+}
+
+func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observations string, source contractReviewSource) (contractConfirmed, error) {
 	sh.reviewProps = nil
 	intentBytes, err := os.ReadFile(filepath.Join(sh.root, project.IntentMDPath(sh.slug)))
 	if err != nil {
@@ -646,7 +658,7 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 	sections := [][2]string{{"Candidate intent.md", string(intentBytes)}, {"Candidate acceptance.feature", string(featureBytes)}}
 	ev := contractEvidence{
 		expectations: map[string]string{feature: string(featureBytes)}, featurePath: feature,
-		intentPath: project.IntentMDPath(sh.slug), intent: string(intentBytes), request: sh.request,
+		intentPath: project.IntentMDPath(sh.slug), intent: string(intentBytes), request: source.request,
 	}
 	for _, p := range intent.StepFiles() {
 		text, err := os.ReadFile(filepath.Join(sh.root, p))
@@ -692,7 +704,7 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 	if observations == "" {
 		observations = "All scenarios pass now."
 	}
-	questions := sh.earlier
+	questions := source.earlier
 	answers := questions
 	if answers == "" {
 		answers = "none"
@@ -701,15 +713,20 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 	if err != nil {
 		return contractConfirmed{}, err
 	}
-	reviewInput := contractReviewInput(sh.slug, append(sections, [2]string{"Readiness observations", observations},
-		[2]string{"Request", sh.request}, [2]string{"Questions and answers", answers}, [2]string{"Configured Build checks", string(checks)}))
+	sections = append(sections, [2]string{"Readiness observations", observations},
+		[2]string{"Request", source.request}, [2]string{"Questions and answers", answers})
+	if source.correction != "" {
+		sections = append(sections, [2]string{"Operator correction (diagnostic only)", source.correction})
+	}
+	sections = append(sections, [2]string{"Configured Build checks", string(checks)})
+	reviewInput := contractReviewInput(sh.slug, sections, source.exactRequest)
 
 	// audited are the lines of the invented contract and failure mode audit, once the review is parsed.
 	var audited contractConfirmed
 	// A request that declares a repair of named failing checks on main: the named checks that
 	// fail on the starting revision are the target and never kept; a named check that passes
 	// there is refused.
-	repair := observeRepair(repairNames(sh.request), sh.ready)
+	repair := observeRepair(repairNames(source.request), sh.ready)
 	for _, name := range repair.targets {
 		sh.progress(repairProgress(name))
 	}
@@ -754,7 +771,7 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 	keptOwners := map[string][]int{}
 	keptLines := map[string][]int{}
 	for i, p := range props {
-		if p.kind == "kept" && p.observable && propertyCounts(p, sh.request, questions) {
+		if p.kind == "kept" && p.observable && propertyCounts(p, source.request, questions) {
 			for _, name := range ev.declaredScenarios(p.scenarios) {
 				if slices.Contains(repair.targets, name) {
 					continue
@@ -855,9 +872,9 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 	sent := len(evidenced)
 	counted := make([]bool, len(props))
 	for i, p := range props {
-		counted[i] = propertyCounts(p, sh.request, questions)
+		counted[i] = propertyCounts(p, source.request, questions)
 	}
-	problems := append(ev.propertyProblems(props, sh.request, questions), keptProblems...)
+	problems := append(ev.propertyProblems(props, source.request, questions), keptProblems...)
 	for _, pr := range problems {
 		evidenced = append(evidenced, propertyConfirmLine(len(evidenced)+1, props[pr.prop], pr))
 	}
