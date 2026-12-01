@@ -2,6 +2,7 @@ package contract
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/project"
@@ -29,10 +30,11 @@ var (
 // inputs sets every field kogen sets, each from a variable of the field's type: a changed name or
 // type fails to compile.
 func inputs(
-	projectDir, slug, request, requestPath, installRoot, hash, by string,
+	projectDir, slug, request, requestPath, installRoot, hash, by, evidenceManifest, evidenceSHA string,
 	tools verify.Tools, client *provider.Client, external shape.External, jsonMode bool, checkout any,
 ) (shape.ShapeInput, shape.ApproveInput, shape.PreflightInput) {
-	return shape.ShapeInput{Project: projectDir, Slug: slug, Revise: hash, Request: request, RequestPath: requestPath, Tools: tools, InstallRoot: installRoot, Client: client, External: external},
+	return shape.ShapeInput{Project: projectDir, Slug: slug, Revise: hash, Request: request, RequestPath: requestPath, Tools: tools, InstallRoot: installRoot, Client: client, External: external,
+			EvidenceManifest: evidenceManifest, EvidenceManifestSHA256: evidenceSHA},
 		shape.ApproveInput{Project: projectDir, Slug: slug, Hash: hash, By: by, Tools: tools},
 		shape.PreflightInput{Project: projectDir, Slug: slug, JSON: jsonMode, Checkout: checkout}
 }
@@ -43,8 +45,9 @@ func TestInputFieldsKeepTheirMeaning(t *testing.T) {
 	client := &provider.Client{}
 	var tools verify.Tools
 	checkout := map[string]any{"id": "x"}
-	sh, ap, pf := inputs("p", "s", "r", "/rp", "/ir", "h", "b", tools, client, nil, true, checkout)
-	if sh.Project != "p" || sh.Slug != "s" || sh.Revise != "h" || sh.Request != "r" || sh.RequestPath != "/rp" || sh.InstallRoot != "/ir" || sh.Client != client || sh.External != nil {
+	sh, ap, pf := inputs("p", "s", "r", "/rp", "/ir", "h", "b", ".kogen/local/evidence/manifest.json", strings.Repeat("a", 64), tools, client, nil, true, checkout)
+	if sh.Project != "p" || sh.Slug != "s" || sh.Revise != "h" || sh.Request != "r" || sh.RequestPath != "/rp" || sh.InstallRoot != "/ir" || sh.Client != client || sh.External != nil ||
+		sh.EvidenceManifest != ".kogen/local/evidence/manifest.json" || sh.EvidenceManifestSHA256 != strings.Repeat("a", 64) {
 		t.Fatalf("ShapeInput %+v", sh)
 	}
 	if ap.Project != "p" || ap.Slug != "s" || ap.Hash != "h" || ap.By != "b" {

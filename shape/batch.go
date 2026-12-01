@@ -48,7 +48,7 @@ func (m *readMemory) reset() { m.seen = nil }
 // else text itself, which then becomes the remembered result. Error results are never replaced
 // or remembered.
 func (m *readMemory) answer(args map[string]any, text string) string {
-	if strings.HasPrefix(text, "error:") {
+	if strings.HasPrefix(text, "error:") || strings.HasPrefix(text, "evidence_") {
 		return text
 	}
 	path, _ := args["path"].(string)
@@ -74,7 +74,7 @@ func (sh *shaping) runReadGroup(ctx context.Context, group []tools.Call) ([]tool
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			outs[i], errs[i] = sh.agentTools(ctx, sh.mainTools()).Run(c.Name, c.Args())
+			outs[i], errs[i] = sh.runChecked(sh.agentTools(ctx, sh.mainTools()), c.Name, c.Args())
 		}()
 	}
 	wg.Wait()

@@ -62,6 +62,22 @@ the correction request. Use the full `SHA-256` from the approval card. Shape che
 resulting package in scratch and requires fresh approval after a successful change.
 The standalone route exercises component revision. The coordinated Kogen release qualifies the assembled CLI and migrated recovery command.
 
+To bind a staged evidence manifest, pass `--evidence-manifest <path>` together with
+`--evidence-manifest-sha256 <digest>`. The manifest path (absolute or relative to the selected
+checkout) must resolve inside the checkout's ignored `.kogen/local/` directory, and the digest
+is the full 64-character lowercase SHA-256 of the exact manifest bytes, trusted from the caller
+that staged the bundle. The manifest is a JSON object `{"row": <string>, "files": {<relative
+path>: <lowercase SHA-256 of that file's bytes>}}`; entries are relative to the manifest's own
+directory, the bundle root. Shape verifies the bundle before provider authentication or any
+model call, names the manifest and its listed files (labelled non-authoritative) in the first
+model context without sending file bodies, and serves only listed files through `read_file`,
+re-verified against the listed digest at read time; the bundle directory is never listed or
+searched. A listed file changed, replaced or linked after verification is refused with an
+`evidence_` reason and never served. A saved question continuation must supply the same
+manifest path and digest, verified again. One flag without the other, or a digest that is not
+64 lowercase hex characters, is a usage error (exit 2) naming both flags; a bad bundle is a
+typed `shape/evidence_*` refusal (exit 1). Without the two flags nothing changes.
+
 ## Studio rules
 
 When the project has `.kogen/studio-rules.yaml`, Shape loads the scoped Studio rule snapshot with kogen-coordinator's

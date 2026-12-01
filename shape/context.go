@@ -391,6 +391,8 @@ type promptInput struct {
 	// checkout bytes they are judged against.
 	ledger  *decisionLedger
 	current digestOf
+	// evidence is the verified evidence manifest bound to the run; nil without one.
+	evidence *evidenceAttachment
 }
 
 // roundsText is the shaper's earlier questions and the caller's answers, one `Round <k>:` block
@@ -455,6 +457,13 @@ func contextBlocks(p promptInput) ([]any, error) {
 
 	var b strings.Builder
 	b.WriteString("# Request\n\n" + p.state.Request + "\n\n")
+	if p.evidence != nil {
+		line, err := p.evidence.contextLine()
+		if err != nil {
+			return nil, err
+		}
+		b.WriteString(line + "\n\n")
+	}
 	if roundText != "" {
 		b.WriteString("# Your earlier questions and the caller's answers (cite them as `(source: answer <n>)` using the numbers of the latest round)\n\n" + roundText + "\n")
 	}

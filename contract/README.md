@@ -16,7 +16,9 @@ relies on and the formats it reads. The coordinated Kogen CLI uses this interfac
   s, shape.PreflightInput{Project, Slug, JSON, Checkout})`. `s` is a `*sys.Session`, `ctx` a
   `context.Context`. Each returns `(exit code int, error)`, and Kogen maps the exit code to its own
   process exit. `Tools` is a `verify.Tools`, `Client` a `*provider.Client`, `External` Kogen's
-  optional external executor (`shape.External`).
+  optional external executor (`shape.External`). `EvidenceManifest` and `EvidenceManifestSHA256`
+  are the optional staged evidence manifest's path and trusted expected SHA-256, given together;
+  the coordinated Kogen CLI wires them through `kogen intent shape` in its own step.
 - `cli/response_budget_test.go` runs `TestShapeBudgetRolesShape` and requires four of its subtests to
   pass: "shape sends every request under thirty minutes and records it once", "a stalled shape
   expires unavailable naming thirty minutes, is not retried and records once", "refine sends every
@@ -30,7 +32,7 @@ relies on and the formats it reads. The coordinated Kogen CLI uses this interfac
 | `shape.Shape` has the type `func(context.Context, *sys.Session, shape.ShapeInput) (int, error)` | `api_test.go`: compile-time pin |
 | `shape.Approve` has the type `func(context.Context, *sys.Session, shape.ApproveInput) (int, error)` | `api_test.go`: compile-time pin |
 | `shape.Preflight` has the type `func(context.Context, *sys.Session, shape.PreflightInput) (int, error)` | `api_test.go`: compile-time pin |
-| `shape.ShapeInput`: `Project`, `Slug`, `Revise`, `Request`, `RequestPath`, `InstallRoot` (strings), `Tools` (`verify.Tools`), `Client` (`*provider.Client`), `External` (`shape.External`) | `api_test.go`: `inputs` (compile time), `TestInputFieldsKeepTheirMeaning` |
+| `shape.ShapeInput`: `Project`, `Slug`, `Revise`, `Request`, `RequestPath`, `InstallRoot`, `EvidenceManifest`, `EvidenceManifestSHA256` (strings), `Tools` (`verify.Tools`), `Client` (`*provider.Client`), `External` (`shape.External`) | `api_test.go`: `inputs` (compile time), `TestInputFieldsKeepTheirMeaning` |
 | `shape.ApproveInput`: `Project`, `Slug`, `Hash`, `By` (strings), `Tools` (`verify.Tools`) | `api_test.go`: `inputs`, `TestInputFieldsKeepTheirMeaning` |
 | `shape.PreflightInput`: `Project`, `Slug` (strings), `JSON` (bool), `Checkout` (`any`) | `api_test.go`: `inputs`, `TestInputFieldsKeepTheirMeaning` |
 | `shape.External` and `func(project.Role) (executor.Executor, error)` are assignable to each other | `api_test.go`: compile-time pin |

@@ -875,7 +875,7 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 	stable := r.instructions() + "\n\n" + externalBrief() + "\n\n" + blocksText(blocks)
 	begun := r.ev.clock()
 	x, err := startExternal(ctx, r.ext, r.extMax, r.repo, r.root, r.s.Getenv("HOME"),
-		filepath.Join(r.evidence, "executor-refine"), r.slug, role, stable, budgetLine(0), r.submissionSchema(), r.ev, nil)
+		filepath.Join(r.evidence, "executor-refine"), r.slug, role, stable, budgetLine(0), r.submissionSchema(), r.ev, nil, nil)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -23,6 +23,10 @@ type questionCheckpoint struct {
 	Route    string
 	Digest   string
 	Memory   questionMemory
+	// EvidenceManifest and EvidenceManifestSHA256 bind the staged evidence manifest the
+	// questions were shaped with (empty when none was bound).
+	EvidenceManifest       string `json:",omitempty"`
+	EvidenceManifestSHA256 string `json:",omitempty"`
 }
 
 type questionMemory struct {
@@ -96,7 +100,30 @@ func (sh *shaping) captureQuestionCheckpoint(st *state) error {
 	}
 	st.Checkpoint = &questionCheckpoint{Version: 1, Slug: sh.slug, Round: len(st.Rounds),
 		Checkout: checkout.ID, Origin: origin, Package: hash, Route: questionRoute(sh.s, sh.role), Memory: memory}
+	if sh.evidence != nil {
+		st.Checkpoint.EvidenceManifest = sh.evidence.relPath
+		st.Checkpoint.EvidenceManifestSHA256 = sh.evidence.sha256
+	}
 	return nil
+}
+
+// checkEvidence refuses a continuation whose attachment is not the one the questions were
+// saved with: a missing or changed attachment must not silently become new evidence.
+func (b *questionCheckpoint) checkEvidence(a *evidenceAttachment) error {
+	manifest, digest := "", ""
+	if a != nil {
+		manifest, digest = a.relPath, a.sha256
+	}
+	if b.EvidenceManifest == manifest && b.EvidenceManifestSHA256 == digest {
+		return nil
+	}
+	detail := "the saved question checkpoint binds a different evidence attachment; continue with the same --evidence-manifest and --evidence-manifest-sha256 the questions were saved with"
+	if b.EvidenceManifest != "" {
+		detail = "the saved questions were shaped with the evidence manifest " + b.EvidenceManifest + "; " + detail
+	} else {
+		detail = "the saved questions were shaped without an evidence manifest; a new attachment cannot become new evidence on this continuation. Rerun without --evidence-manifest and --evidence-manifest-sha256, or start a new Intent slug"
+	}
+	return sys.Fail("shape", "evidence_attachment_changed", detail, 1)
 }
 
 func (st *state) validateQuestionCheckpoint(s *sys.Session, root, slug string, cfg *project.Config) error {

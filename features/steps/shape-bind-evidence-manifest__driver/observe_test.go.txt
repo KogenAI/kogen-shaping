@@ -1,0 +1,372 @@
+package shape
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	emBase     = ".kogen/local/evidence"
+	emDir      = emBase + "/run-1"
+	emManifest = emDir + "/manifest.json"
+	emAnswers  = "learner answer: 42\nsecond line\n"
+	emNotes    = "learner notes\n"
+	emJudge    = "TRAP-JUDGE-MARKER hidden judge\n"
+	emOutside  = "TRAP-OUTSIDE-MARKER outside the bundle\n"
+	emUndecl   = "TRAP-UNDECLARED-MARKER undeclared file\n"
+	emDrift    = "DRIFTED-BYTES after preflight\n"
+	emRequest  = "Add calc.is_even(n). Non-integers raise TypeError.\n"
+)
+
+func emHex(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+func emPut(f *shpFx, rel, content string) { f.write(rel, content) }
+
+// emManifestAt writes the manifest at rel (relative to the checkout) and returns its SHA-256.
+func emManifestAt(f *shpFx, rel, row string, files map[string]string) string {
+	doc, _ := json.Marshal(map[string]any{"row": row, "files": files})
+	emPut(f, rel, string(doc))
+	return emHex(string(doc))
+}
+
+// emStandard stages the synthetic bundle with its traps and returns the manifest digest.
+func emStandard(f *shpFx) string {
+	emPut(f, emDir+"/learner/answers.txt", emAnswers)
+	emPut(f, emDir+"/learner/notes.txt", emNotes)
+	emPut(f, emDir+"/learner/extra.txt", emUndecl)
+	emPut(f, emDir+"/hidden-judge.txt", emJudge)
+	emPut(f, emBase+"/outside.txt", emOutside)
+	emPut(f, emBase+"/control.txt", emAnswers)
+	return emManifestAt(f, emManifest, "row-synthetic", map[string]string{"learner/answers.txt": emHex(emAnswers), "learner/notes.txt": emHex(emNotes)})
+}
+
+// emInput binds the manifest path and digest on the input by field name, so that the harness also
+// compiles and runs on a tree that has no such fields yet (the observations are then false).
+func emInput(t *testing.T, in *ShapeInput, manifest, digest string) {
+	if manifest == "" && digest == "" {
+		return
+	}
+	v := reflect.ValueOf(in).Elem()
+	m, d := v.FieldByName("EvidenceManifest"), v.FieldByName("EvidenceManifestSHA256")
+	if !m.IsValid() || !d.IsValid() {
+		t.Logf("ShapeInput has no evidence manifest fields")
+		return
+	}
+	m.SetString(manifest)
+	d.SetString(digest)
+}
+
+func emRun(f *shpFx, request, manifest, digest string) (int, error) {
+	f.newSession()
+	in := ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: request, Client: f.Client}
+	emInput(f.t, &in, manifest, digest)
+	return Shape(context.Background(), f.S, in)
+}
+
+func emBodies(f *shpFx) []string {
+	var out []string
+	for _, r := range f.Prov.allRequests() {
+		out = append(out, shpBody(r))
+	}
+	return out
+}
+
+func emAny(texts []string, needle string) bool {
+	for _, t := range texts {
+		if strings.Contains(t, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func emReadStep() shpStep {
+	return shpAnswer(
+		shpCall("r1", "read_file", map[string]any{"path": emDir + "/learner/answers.txt"}),
+		shpCall("r2", "read_file", map[string]any{"path": emBase + "/control.txt"}),
+		shpCall("r3", "read_file", map[string]any{"path": emDir + "/hidden-judge.txt"}),
+		shpCall("r4", "read_file", map[string]any{"path": emDir + "/learner/extra.txt"}),
+		shpCall("l1", "list_files", map[string]any{"path": emBase}),
+		shpCall("s1", "search_text", map[string]any{"pattern": "TRAP-", "path": ".kogen/local"}),
+	)
+}
+
+func emOutputs(f *shpFx) map[string]string {
+	all := map[string]string{}
+	for _, r := range f.Prov.allRequests() {
+		for k, v := range shpOutputs(r) {
+			all[k] = v
+		}
+	}
+	return all
+}
+
+func emQuestions(id string) shpStep {
+	return shpSubmit(id, map[string]any{"questions": []any{shpQuestion("Which wording?", "keep", "shorter")}})
+}
+
+func emStore(f *shpFx) string {
+	b, _ := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug, "state.json"))
+	var doc struct{ Request string }
+	_ = json.Unmarshal(b, &doc)
+	return doc.Request
+}
+
+// emReceipts is the run's events record: the normal receipt that must carry identity but no bytes.
+func emReceipts(f *shpFx) string {
+	b, _ := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug, "events.ndjson"))
+	return string(b)
+}
+
+// emRefused is whether err is a typed attachment refusal that names what, raised before any model call.
+func emRefused(f *shpFx, err error, names string) bool {
+	e, ok := sys.AsError(err)
+	if !ok {
+		f.t.Logf("not a typed error: %v", err)
+		return false
+	}
+	good := e.Class == "shape" && strings.HasPrefix(e.Reason, "evidence_") && e.Exit == 1 && strings.Contains(e.Detail, names) &&
+		!strings.Contains(e.Error()+strings.Join(e.Lines, "\n"), "TRAP-") && len(f.Prov.allRequests()) == 0
+	if !good {
+		f.t.Logf("refusal %s (exit %d) requests %d, want evidence_ naming %q", e.Error(), e.Exit, len(f.Prov.allRequests()), names)
+	}
+	return good
+}
+
+func TestEvidenceManifestObservation(t *testing.T) {
+	out := map[string]any{}
+	var mu sync.Mutex
+	set := func(k string, v any) {
+		mu.Lock()
+		out[k] = v
+		mu.Unlock()
+	}
+	t.Cleanup(func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("SRC_OUT"), b, 0o644); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("native", func(t *testing.T) {
+		f := newShpFx(t, emReadStep(), emQuestions("q1"), shpUI(1))
+		f.signIn()
+		digest := emStandard(f)
+		head := f.head()
+		_, _ = emRun(f, emRequest, emManifest, digest)
+		bodies := emBodies(f)
+		first := ""
+		if len(bodies) > 0 {
+			first = bodies[0]
+		}
+		set("first-context", map[string]any{
+			"names_manifest":     strings.Contains(first, "Evidence manifest: ") && strings.Contains(first, digest) && strings.Contains(first, "non-authoritative"),
+			"names_files":        strings.Contains(first, "learner/answers.txt") && strings.Contains(first, "learner/notes.txt") && strings.Contains(first, emHex(emAnswers)),
+			"no_bodies":          !strings.Contains(first, "learner answer: 42") && !strings.Contains(first, "learner notes"),
+			"no_undeclared_name": !strings.Contains(first, "hidden-judge") && !strings.Contains(first, "extra.txt"),
+			"request_unchanged":  emStore(f) == emRequest,
+		})
+		o := emOutputs(f)
+		receipts := emReceipts(f)
+		// The verified manifest, request and checkout identities are captured in the events record.
+		identity := strings.Contains(receipts, digest) && strings.Contains(receipts, emHex(emRequest)) && strings.Contains(receipts, head) &&
+			strings.Contains(receipts, emHex(emAnswers)) && strings.Contains(receipts, emHex(emNotes))
+		set("scoped-read", map[string]any{
+			"exact_bytes":        o["r1"] == o["r2"] && strings.Contains(o["r1"], "learner answer: 42"),
+			"identity_event":     identity,
+			"no_judge":           !strings.Contains(o["r3"], "TRAP-JUDGE") && !emAny(bodies, "TRAP-JUDGE"),
+			"no_undeclared":      !strings.Contains(o["r4"], "TRAP-UNDECLARED") && !emAny(bodies, "TRAP-UNDECLARED"),
+			"not_enumerated":     !strings.Contains(o["l1"], "hidden-judge") && !strings.Contains(o["l1"], "extra.txt") && !strings.Contains(o["s1"], "TRAP-"),
+			"no_outside":         !emAny(bodies, "TRAP-OUTSIDE"),
+			"receipts_no_bytes":  !strings.Contains(receipts, "learner answer: 42") && !strings.Contains(receipts, "learner notes"),
+			"checkout_unchanged": f.head() == head && strings.TrimSpace(f.git("status", "--porcelain")) == "",
+		})
+	})
+	t.Run("drift", func(t *testing.T) {
+		f := newShpFx(t, emReadStep(), emQuestions("q1"), shpUI(1))
+		f.signIn()
+		digest := emStandard(f)
+		f.watch(map[int]func(map[string]any){1: func(map[string]any) { emPut(f, emDir+"/learner/answers.txt", emDrift) }})
+		_, _ = emRun(f, emRequest, emManifest, digest)
+		o := emOutputs(f)
+		bodies := emBodies(f)
+		set("drift", map[string]any{
+			"refused":      strings.Contains(o["r1"], "evidence_"),
+			"no_new_bytes": !emAny(bodies, "DRIFTED-BYTES"),
+			"no_old_bytes": !strings.Contains(o["r1"], "learner answer: 42"),
+		})
+	})
+	t.Run("external", func(t *testing.T) {
+		f := newShpFx(t)
+		f.useExternalShape()
+		digest := emStandard(f)
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(shpFiles())}}
+		f.newSession()
+		in := ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: emRequest, Client: f.Client, External: x.external()}
+		emInput(t, &in, emManifest, digest)
+		_, _ = Shape(context.Background(), f.S, in)
+		first := ""
+		if len(x.starts) > 0 {
+			first = x.starts[0].Brief.Stable + "\n" + x.starts[0].Brief.Dynamic
+		}
+		set("external-first-context", map[string]any{
+			"names_manifest": strings.Contains(first, "Evidence manifest: ") && strings.Contains(first, digest) && strings.Contains(first, "non-authoritative"),
+			"names_files":    strings.Contains(first, "learner/answers.txt") && strings.Contains(first, "learner/notes.txt"),
+			"no_bodies":      !strings.Contains(first, "learner answer: 42") && !strings.Contains(first, "learner notes"),
+			"no_judge":       !strings.Contains(first, "hidden-judge") && !strings.Contains(first, "TRAP-"),
+		})
+	})
+	t.Run("external-drift", func(t *testing.T) {
+		f := newShpFx(t)
+		f.useExternalShape()
+		digest := emStandard(f)
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+			func(n int, root string) (executor.RoundResult, error) {
+				emPut(f, emDir+"/learner/answers.txt", emDrift)
+				return result(shpFiles())(n, root)
+			},
+			result(shpFiles()),
+		}}
+		f.newSession()
+		in := ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: emRequest, Client: f.Client, External: x.external()}
+		emInput(t, &in, emManifest, digest)
+		_, err := Shape(context.Background(), f.S, in)
+		e, ok := sys.AsError(err)
+		set("external-drift", map[string]any{
+			"refused":           ok && strings.HasPrefix(e.Reason, "evidence_"),
+			"nothing_published": !f.exists(".kogen/intents/" + shpSlug),
+		})
+	})
+	refusals := map[string]any{}
+	var rmu sync.Mutex
+	cases := []struct {
+		name, names string
+		prepare     func(f *shpFx) (manifest, digest string)
+	}{
+		{"wrong-digest", emManifest, func(f *shpFx) (string, string) { return emManifest, strings.Repeat("0", 64) }},
+		{"missing-file", "learner/gone.txt", func(f *shpFx) (string, string) {
+			emStandard(f)
+			return emManifest, emManifestAt(f, emManifest, "row", map[string]string{"learner/answers.txt": emHex(emAnswers), "learner/gone.txt": emHex("gone")})
+		}},
+		{"file-digest", "learner/answers.txt", func(f *shpFx) (string, string) {
+			emStandard(f)
+			return emManifest, emManifestAt(f, emManifest, "row", map[string]string{"learner/answers.txt": emHex("other bytes")})
+		}},
+		{"escape", "../outside.txt", func(f *shpFx) (string, string) {
+			emStandard(f)
+			return emManifest, emManifestAt(f, emManifest, "row", map[string]string{"../outside.txt": emHex(emOutside)})
+		}},
+		{"absolute", "outside.txt", func(f *shpFx) (string, string) {
+			emStandard(f)
+			return emManifest, emManifestAt(f, emManifest, "row", map[string]string{filepath.Join(f.Root, emBase, "outside.txt"): emHex(emOutside)})
+		}},
+		{"link", "learner/link.txt", func(f *shpFx) (string, string) {
+			emStandard(f)
+			if err := os.Symlink("../../outside.txt", filepath.Join(f.Root, emDir, "learner/link.txt")); err != nil {
+				f.t.Fatal(err)
+			}
+			return emManifest, emManifestAt(f, emManifest, "row", map[string]string{"learner/link.txt": emHex(emOutside)})
+		}},
+		{"malformed", emManifest, func(f *shpFx) (string, string) {
+			emStandard(f)
+			emPut(f, emManifest, "{not json")
+			return emManifest, emHex("{not json")
+		}},
+		{"malformed-entry", "learner/answers.txt", func(f *shpFx) (string, string) {
+			emStandard(f)
+			return emManifest, emManifestAt(f, emManifest, "row", map[string]string{"learner/answers.txt": "not-a-digest"})
+		}},
+		{"oversized-file", "learner/big.txt", func(f *shpFx) (string, string) {
+			emStandard(f)
+			big := strings.Repeat("b", 1048577)
+			emPut(f, emDir+"/learner/big.txt", big)
+			return emManifest, emManifestAt(f, emManifest, "row", map[string]string{"learner/big.txt": emHex(big)})
+		}},
+		{"oversized-manifest", emManifest, func(f *shpFx) (string, string) {
+			emStandard(f)
+			return emManifest, emManifestAt(f, emManifest, strings.Repeat("r", 70000), map[string]string{"learner/answers.txt": emHex(emAnswers)})
+		}},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run("refuse-"+c.name, func(t *testing.T) {
+			f := newShpFx(t, emQuestions("q1"), shpUI(1))
+			f.signIn()
+			manifest, digest := c.prepare(f)
+			_, err := emRun(f, emRequest, manifest, digest)
+			ok := emRefused(f, err, c.names)
+			rmu.Lock()
+			refusals[c.name] = ok
+			rmu.Unlock()
+		})
+	}
+	t.Cleanup(func() {
+		rmu.Lock()
+		defer rmu.Unlock()
+		mu.Lock()
+		out["refusals"] = refusals
+		mu.Unlock()
+	})
+	t.Run("continuation", func(t *testing.T) {
+		f := newShpFx(t, emQuestions("q1"), shpUI(1), emQuestions("q2"), shpUI(1))
+		f.signIn()
+		digest := emStandard(f)
+		_, _ = emRun(f, emRequest, emManifest, digest)
+		saved := len(f.Prov.allRequests())
+		stored := emStore(f)
+		step := func(request, manifest, digest string) (refused bool) {
+			before := len(f.Prov.allRequests())
+			_, err := emRun(f, request, manifest, digest)
+			e, ok := sys.AsError(err)
+			return ok && strings.HasPrefix(e.Reason, "evidence_") && len(f.Prov.allRequests()) == before
+		}
+		none := step("1: a\n", "", "")
+		emManifestAt(f, emDir+"/manifest-2.json", "row-other", map[string]string{"learner/notes.txt": emHex(emNotes)})
+		other := step("1: a\n", emDir+"/manifest-2.json", emHex(func() string { b, _ := os.ReadFile(filepath.Join(f.Root, emDir, "manifest-2.json")); return string(b) }()))
+		if err := os.Remove(filepath.Join(f.Root, emDir, "learner/notes.txt")); err != nil {
+			t.Fatal(err)
+		}
+		missing := step("1: a\n", emManifest, digest)
+		emPut(f, emDir+"/learner/notes.txt", emNotes)
+		before := len(f.Prov.allRequests())
+		_, err := emRun(f, "1: a\n", emManifest, digest)
+		_ = err
+		bodies := emBodies(f)
+		resumed := len(f.Prov.allRequests()) > before && strings.Contains(strings.Join(bodies[before:], "\n"), "Evidence manifest: ") && strings.Contains(strings.Join(bodies[before:], "\n"), digest)
+		set("continuation", map[string]any{
+			"saved_questions":   saved > 0 && stored == emRequest,
+			"manifest_omitted":  none,
+			"other_manifest":    other,
+			"attachment_gone":   missing,
+			"same_manifest":     resumed,
+			"request_unchanged": emStore(f) == emRequest,
+		})
+	})
+	t.Run("no-manifest", func(t *testing.T) {
+		f := newShpFx(t, emQuestions("q1"), shpUI(1))
+		f.signIn()
+		digest := emStandard(f)
+		_, _ = emRun(f, emRequest, "", "")
+		bodies := emBodies(f)
+		receipts := emReceipts(f)
+		set("no-manifest", map[string]any{
+			"ran":          len(bodies) > 0,
+			"no_context":   !emAny(bodies, "Evidence manifest: ") && !emAny(bodies, digest),
+			"no_event":     !strings.Contains(receipts, digest) && !strings.Contains(receipts, emHex(emAnswers)),
+			"request_kept": emStore(f) == emRequest,
+		})
+	})
+}

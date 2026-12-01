@@ -986,7 +986,7 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 			if err := interrupted(ctx, sh.s); err != nil {
 				return nil, "", err
 			}
-			out, err := tl.Run(c.Name, c.Args())
+			out, err := sh.runChecked(tl, c.Name, c.Args())
 			if err != nil {
 				return nil, "", err
 			}
@@ -1006,7 +1006,7 @@ func (sh *shaping) contractExternal(ctx context.Context, kind, task string, sche
 	}
 	sh.contractSessions[kind]++
 	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
-		fmt.Sprintf("%s/%s-%d", sh.ev.Dir, folder, sh.contractSessions[kind]), sh.slug, sh.role, task, "", mustJSON(schema), sh.ev, nil)
+		fmt.Sprintf("%s/%s-%d", sh.ev.Dir, folder, sh.contractSessions[kind]), sh.slug, sh.role, task, "", mustJSON(schema), sh.ev, sh.evidence, nil)
 	if err != nil {
 		return nil, "", err
 	}

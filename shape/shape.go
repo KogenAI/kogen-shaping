@@ -50,6 +50,12 @@ type ShapeInput struct {
 	Client *provider.Client
 	// External provides the executor of a shape role with `executor: claude-code`; nil: none.
 	External External
+	// EvidenceManifest is the optional staged evidence manifest: its path, absolute or relative
+	// to the selected checkout root, inside the checkout's .kogen/local/ directory.
+	EvidenceManifest string
+	// EvidenceManifestSHA256 is the trusted expected SHA-256 of the exact manifest bytes
+	// (64 lowercase hex characters), given with EvidenceManifest or not at all.
+	EvidenceManifestSHA256 string
 	// Now is the clock; nil is time.Now. Tests set it.
 	Now func() time.Time
 }
@@ -126,6 +132,17 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		}
 		if _, err := readLedger(stateDir); err != nil {
 			return 0, questionCustody("invalid", "the saved decision ledger cannot be read: "+err.Error())
+		}
+	}
+	// The evidence attachment is verified after the checkout is located and before provider
+	// authentication or any model call; a saved question checkpoint binds the same attachment.
+	attachment, err := verifyEvidenceManifest(root, in.EvidenceManifest, in.EvidenceManifestSHA256)
+	if err != nil {
+		return 0, err
+	}
+	if st != nil {
+		if err := st.Checkpoint.checkEvidence(attachment); err != nil {
+			return 0, err
 		}
 	}
 	// A shaping record directory makes an Intent a Shape draft. This run's own evidence
@@ -224,6 +241,9 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		answering = true
 	}
 
+	if attachment != nil {
+		ev.Record(attachment.event(ContentHash([]byte(st.Request)), repo.Head(), root))
+	}
 	if missing := st.unanswered(); len(missing) > 0 {
 		if err := saveState(stateDir, st); err != nil {
 			return 0, err
@@ -268,7 +288,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	}
 	sh := &shaping{s: s, in: in, repo: repo, root: root, slug: slug, cfg: cfg, role: cfg.Models["shape"], ev: ev, ext: ext, extMax: extMax,
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
-		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget,
+		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 		dropInvented: true}
 	if answering {
@@ -801,6 +821,8 @@ type shaping struct {
 	extMax int
 	// rules is the Studio rule snapshot this run loaded; nil without Studio configuration.
 	rules *studioRules
+	// evidence is the verified evidence manifest bound to this run; nil without one.
+	evidence *evidenceAttachment
 
 	// budget is the charged time this shaping has; zero is the default budget.
 	budget        time.Duration
@@ -1015,7 +1037,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	blocks, err := contextBlocks(promptInput{root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored})
+	blocks, err := contextBlocks(promptInput{root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence})
 	if err != nil {
 		return 0, err
 	}
@@ -1433,7 +1455,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 	sh.externalReads = make(map[string]bool)
 	stable := sh.withRules(ShaperInstructions()) + "\n\n" + externalBriefFor(sh.budgetValue()) + "\n\n" + blocksText(blocks)
 	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
-		filepath.Join(sh.ev.Dir, "executor-shape"), sh.slug, sh.role, stable, budgetLineFor(sh.budgetValue(), sh.sinceStart()), shaperSubmitSchema(), sh.ev,
+		filepath.Join(sh.ev.Dir, "executor-shape"), sh.slug, sh.role, stable, budgetLineFor(sh.budgetValue(), sh.sinceStart()), shaperSubmitSchema(), sh.ev, sh.evidence,
 		func(e map[string]any) {
 			if p := externalReadPath(sh.root, e); p != "" {
 				sh.externalReads[p] = true
@@ -1649,7 +1671,7 @@ func (sh *shaping) runTool(ctx context.Context, c tools.Call) (tools.Output, err
 	tl := sh.agentTools(ctx, sh.mainTools())
 	sh.noteReach(c.Name, args)
 	if c.Name != ProbeTool {
-		out, err := tl.Run(c.Name, args)
+		out, err := sh.runChecked(tl, c.Name, args)
 		if err == nil && c.Name == tools.ReadFileTool {
 			if sh.readTexts == nil {
 				sh.readTexts = map[string]string{}
@@ -1698,6 +1720,15 @@ func (sh *shaping) agentTools(ctx context.Context, names []string) *tools.Tools 
 		Probe:         func(command string, files any) (string, error) { return sh.probe(ctx, command, files) },
 		Documentation: tools.Documentation{UserAgent: documentationAgent(sh.client)},
 	}
+}
+
+// runChecked runs one read-only tool call under the verified bundle's constraints when an
+// evidence manifest is bound; without one it is the ordinary tool.
+func (sh *shaping) runChecked(tl *tools.Tools, name string, args map[string]any) (tools.Output, error) {
+	if sh.evidence != nil {
+		return sh.evidence.run(tl, name, args)
+	}
+	return tl.Run(name, args)
 }
 
 // documentationAgent is the user-agent of documentation lookups: `kogen/<version>`, the

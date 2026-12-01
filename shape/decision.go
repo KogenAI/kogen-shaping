@@ -633,7 +633,7 @@ func (sh *shaping) askDecisionCheck(ctx context.Context, input string) (map[stri
 	sh.decisionChecks++
 	if sh.ext != nil {
 		x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
-			fmt.Sprintf("%s/executor-decision-%d", sh.ev.Dir, sh.decisionChecks), sh.slug, sh.role, sh.withRules(decisionInstructions)+"\n\n"+input, "", mustJSON(decisionSchema()), sh.ev, nil)
+			fmt.Sprintf("%s/executor-decision-%d", sh.ev.Dir, sh.decisionChecks), sh.slug, sh.role, sh.withRules(decisionInstructions)+"\n\n"+input, "", mustJSON(decisionSchema()), sh.ev, sh.evidence, nil)
 		if err != nil {
 			return nil, err
 		}

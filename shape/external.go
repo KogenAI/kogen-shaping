@@ -90,10 +90,13 @@ type extSession struct {
 	// apiTotal is the last cumulative model time the session reported: Claude Code counts a
 	// resumed session's API time from its first round, so a round's own time is the difference.
 	apiTotal int64
+	// evidence is the verified evidence manifest bound to the run; nil without one. The bundle
+	// is verified again around every round, before that round's result is used.
+	evidence *evidenceAttachment
 }
 
 // startExternal starts the role's fresh session on the stable task text.
-func startExternal(ctx context.Context, ex executor.Executor, max int, repo *git.Repo, root, home, dir, run string, role project.Role, stable, dynamic string, schema json.RawMessage, ev *Evidence, observe func(map[string]any)) (*extSession, error) {
+func startExternal(ctx context.Context, ex executor.Executor, max int, repo *git.Repo, root, home, dir, run string, role project.Role, stable, dynamic string, schema json.RawMessage, ev *Evidence, evidence *evidenceAttachment, observe func(map[string]any)) (*extSession, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -123,7 +126,7 @@ func startExternal(ctx context.Context, ex executor.Executor, max int, repo *git
 			ev.RuntimeInstall(started, ended)
 		}
 	}
-	x := &extSession{repo: repo, pin: pin, root: root, home: home, model: role, max: max, sess: sess, record: rec, ev: ev, dir: dir}
+	x := &extSession{repo: repo, pin: pin, root: root, home: home, model: role, max: max, sess: sess, record: rec, ev: ev, dir: dir, evidence: evidence}
 	// Startup runs the executor too: its changes are refused before any trusted Git command, and
 	// before a startup failure is reported.
 	if perr := x.comparePin(); perr != nil {
@@ -212,6 +215,9 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 		if err = x.comparePin(); err == nil {
 			before, err = checkoutIdentity(x.repo, x.root)
 		}
+		if err == nil && x.evidence != nil {
+			err = x.evidence.reverify()
+		}
 	})
 	if err != nil {
 		return executor.RoundResult{}, err
@@ -227,7 +233,15 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 	if main {
 		x.ev.ShaperRound(started, ended, model)
 	}
-	checking(func() { err = x.afterRound(before, res) })
+	checking(func() {
+		if x.evidence != nil {
+			if verr := x.evidence.reverify(); verr != nil {
+				err = verr
+				return
+			}
+		}
+		err = x.afterRound(before, res)
+	})
 	if err != nil {
 		return res, err
 	}

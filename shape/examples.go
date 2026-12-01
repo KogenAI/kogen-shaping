@@ -206,7 +206,7 @@ func (sh *shaping) exampleCheck(ctx context.Context) ([]string, error) {
 	input := literalInput(sh.slug, sh.request, sh.rounds, files)
 	var args map[string]any
 	if sh.ext != nil {
-		x, e := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"), fmt.Sprintf("%s/executor-example-%d", sh.ev.Dir, sh.submissions), sh.slug, sh.role, exampleInstructions+"\n\n"+input, "", mustJSON(exampleSchema()), sh.ev, nil)
+		x, e := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"), fmt.Sprintf("%s/executor-example-%d", sh.ev.Dir, sh.submissions), sh.slug, sh.role, exampleInstructions+"\n\n"+input, "", mustJSON(exampleSchema()), sh.ev, sh.evidence, nil)
 		if e != nil {
 			return nil, e
 		}
