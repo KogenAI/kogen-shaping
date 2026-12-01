@@ -250,9 +250,10 @@ func TestClaudeLineupShapeSubmission(t *testing.T) {
 			t.Fatalf("exit %d, err %v\nstdout: %s\nstderr: %s", exit, err, f.Stdout, f.Stderr)
 		}
 		lines := strings.Split(strings.TrimSuffix(f.Stdout.String(), "\n"), "\n")
-		shpEq(t, "line count", len(lines), 7)
+		shpEq(t, "line count", len(lines), 8)
 		shpEq(t, "scenarios line", lines[4], "Scenarios: 2 (2 fail now, 0 pass now)")
-		shpMatch(t, "usage line", lines[5], `^shape claude-opus-5-5/xhigh claude-code 5 round\(s\) wall_ms=\d+$`)
+		shpContains(t, "control line", lines[5], "Wrong-implementation control: skipped: ")
+		shpMatch(t, "usage line", lines[6], `^shape claude-opus-5-5/xhigh claude-code 5 round\(s\) wall_ms=\d+$`)
 		shpEq(t, "feature", f.read(".kogen/intents/is-even/acceptance.feature"), shpFeature)
 		shpEq(t, "steps", f.read("features/steps/is-even__steps.js"), shpSteps)
 		shpEq(t, "intent", f.read(".kogen/intents/is-even/intent.md"), shpScopedIntentMD)

@@ -1,0 +1,102 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+)
+
+// Built as a Go test overlay. The provider is local and scripted; both readiness
+// and the control use the installed Node and Cucumber. The wrapper only counts
+// the original control launches and remembers their working directories.
+func TestObserveShapeWrongControl(t *testing.T) {
+	files := shpFiles()
+	stepFile := files["files"].([]any)[2].(map[string]any)
+	steps := `const {Given, Then} = require('@cucumber/cucumber');
+const assert = require('node:assert/strict');
+// optional load-time read
+Given('is-even: the number {int}', function (n) { this.n = n; });
+Then('is-even: it is even', function () { assert.equal(require('../../calc').isEven(this.n), true); });
+Then('is-even: it is not even', function () { assert.equal(require('../../calc').isEven(this.n), false); });
+`
+	if os.Getenv("WRONG_CONTROL_CASE") == "load" {
+		steps = strings.Replace(steps, "// optional load-time read", "JSON.parse(require('node:fs').readFileSync('options.json', 'utf8'));", 1)
+	}
+	stepFile["content"] = steps
+	f := newShpFx(t, shpSubmit("c1", files), shpAck("c2"))
+	f.write("options.json", "{}\n")
+	f.write("features/steps/calc_steps.js", "// existing\n")
+	f.write("accept.sh", `#!/bin/sh
+NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict --require 'features/steps/*.js' --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"
+`)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "real acceptance fixture")
+	launches := filepath.Join(f.Aux, "control-cwds")
+	wrapper := filepath.Join(f.Aux, "node")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nif [ \"$1\" = -r ]; then\n case \"$2\" in */kogen-unpassable*/kit/preload.js) pwd >> "+ShellQuote(launches)+";; esac\nfi\nexec "+ShellQuote(os.Getenv("KOGEN_NODE"))+" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.Env = append(f.Env, "KOGEN_NODE="+wrapper)
+	code, err := f.shape("Add calc.is_even(n). Non-integers raise TypeError.")
+	shapeLog := f.Stdout.String() + f.Stderr.String()
+	checks := shpNamed(f.events(), "unpassable_check")
+	if checks == nil {
+		checks = []map[string]any{}
+	}
+	var pass json.RawMessage
+	if b, readErr := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping/is-even/passed.json")); readErr == nil {
+		pass = b
+	} else if !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	var cwds []string
+	if b, readErr := os.ReadFile(launches); readErr == nil {
+		cwds = strings.Fields(string(b))
+	} else if !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	removed := len(cwds) > 0
+	for _, cwd := range cwds {
+		_, statErr := os.Stat(cwd)
+		removed = removed && os.IsNotExist(statErr)
+	}
+	approval := project.ApprovalPath(f.Root, shpSlug)
+	_, before := os.Stat(approval)
+	var approveCode any
+	var approved json.RawMessage
+	if code == 0 && err == nil {
+		cfg, cfgErr := project.LoadConfig(f.Root)
+		if cfgErr != nil {
+			t.Fatal(cfgErr)
+		}
+		hash, hashErr := currentPackageHash(f.Root, shpSlug, cfg)
+		if hashErr != nil {
+			t.Fatal(hashErr)
+		}
+		f.newSession()
+		n, approveErr := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: hash, By: "Fixture", Tools: fixtureTools(f.S)})
+		approveCode = n
+		if approveErr != nil {
+			approveCode = approveErr.Error()
+		}
+		if b, readErr := os.ReadFile(approval); readErr == nil {
+			approved = b
+		}
+	}
+	out, marshalErr := json.Marshal(map[string]any{
+		"exit": code, "error": errorMessage(err), "log": shapeLog, "pass": pass,
+		"checks": checks, "launches": len(cwds), "scratch_gone": removed,
+		"approval_absent": os.IsNotExist(before), "approve_exit": approveCode, "approval": approved,
+	})
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	if err := os.WriteFile(os.Getenv("WRONG_CONTROL_OUT"), out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

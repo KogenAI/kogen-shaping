@@ -30,7 +30,7 @@ func TestShapeOneShotWritesThePackageAndPrintsTheLines(t *testing.T) {
 		t.Fatalf("exit %d, err %v\nstdout: %s\nstderr: %s", exit, err, f.Stdout, f.Stderr)
 	}
 	lines := strings.Split(strings.TrimSuffix(f.Stdout.String(), "\n"), "\n")
-	if len(lines) != 7 {
+	if len(lines) != 8 {
 		t.Fatalf("stdout:\n%s", f.Stdout)
 	}
 	shpEq(t, "intent line", lines[0], "Intent: "+filepath.Join(f.Root, ".kogen/intents/is-even/intent.md"))
@@ -38,8 +38,9 @@ func TestShapeOneShotWritesThePackageAndPrintsTheLines(t *testing.T) {
 	shpEq(t, "steps line", lines[2], "Step files: features/steps/is-even__steps.js (new)")
 	shpEq(t, "model line", lines[3], "Model: not applicable — a pure function without state")
 	shpEq(t, "scenarios line", lines[4], "Scenarios: 2 (2 fail now, 0 pass now)")
-	shpMatch(t, "usage line", lines[5], `^shape gpt-6\.1-sol/high input=\d+ cached=\d+ output=\d+ reasoning=\d+ wall_ms=\d+$`)
-	shpEq(t, "next line", lines[6], "Next: kogen intent approve is-even")
+	shpContains(t, "control line", lines[5], "Wrong-implementation control: skipped: ")
+	shpMatch(t, "usage line", lines[6], `^shape gpt-6\.1-sol/high input=\d+ cached=\d+ output=\d+ reasoning=\d+ wall_ms=\d+$`)
+	shpEq(t, "next line", lines[7], "Next: kogen intent approve is-even")
 	shpMatch(t, "progress", f.Stderr.String(), `kogen: shaping \(request 1, \d+ s\)`)
 	shpMatch(t, "progress", f.Stderr.String(), `kogen: shaping \(request 2, \d+ s\)`)
 	shpMatch(t, "progress", f.Stderr.String(), `kogen: shape response input=\d+ cached=40 output=30 reasoning=10 wall_ms=\d+ \(\d+ s\)`)

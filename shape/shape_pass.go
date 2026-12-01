@@ -17,10 +17,11 @@ import (
 // directory (written by hand) has no draft and needs no record.
 
 type shapePass struct {
-	PackageSHA256  string `json:"package_sha256"`
-	RequestSHA256  string `json:"request_sha256"`
-	ContractReview bool   `json:"contract_review"`
-	Readiness      bool   `json:"readiness"`
+	PackageSHA256   string             `json:"package_sha256"`
+	RequestSHA256   string             `json:"request_sha256"`
+	ContractReview  bool               `json:"contract_review"`
+	Readiness       bool               `json:"readiness"`
+	UnpassableCheck *unpassableOutcome `json:"unpassable_check,omitempty"`
 }
 
 func shapePassPath(root, slug string) string {
@@ -60,12 +61,12 @@ func currentPackageHash(root, slug string, cfg *project.Config) (string, error) 
 
 // recordShapePass records that the checks passed for the current package and the receipt's
 // request.
-func recordShapePass(root, slug string, cfg *project.Config) error {
+func recordShapePass(root, slug string, cfg *project.Config, control *unpassableOutcome) error {
 	hash, err := currentPackageHash(root, slug, cfg)
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(shapePass{PackageSHA256: hash, RequestSHA256: receiptRequestDigest(root, slug), ContractReview: true, Readiness: true})
+	data, err := json.Marshal(shapePass{PackageSHA256: hash, RequestSHA256: receiptRequestDigest(root, slug), ContractReview: true, Readiness: true, UnpassableCheck: control})
 	if err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ func refinePass(root, slug string, cfg *project.Config) error {
 	if !shapingRecordDir(root, slug) {
 		return nil
 	}
-	return recordShapePass(root, slug, cfg)
+	return recordShapePass(root, slug, cfg, nil)
 }
 
 func clearShapePass(root, slug string) error {

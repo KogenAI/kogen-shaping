@@ -1,0 +1,77 @@
+{
+  "correct": {
+    "files": {
+      "shape/unpassable.go": {
+        "patch": "--- a/shape/unpassable.go\n+++ b/shape/unpassable.go\n@@ -596,11 +596,49 @@\n \treturn run, reason, nil\n }\n \n-// completedUnpassable retains only a finished judgment for this invocation's last candidate.\n+type wrongControlObservation struct {\n+\tStep       string `json:\"step\"`\n+\tDefinition string `json:\"definition\"`\n+\tPattern    string `json:\"pattern\"`\n+\tVerdict    string `json:\"verdict\"`\n+}\n+\n+type wrongControlOutcome struct {\n+\tStatus  string                    `json:\"status\"`\n+\tOK      bool                      `json:\"ok\"`\n+\tSteps   []wrongControlObservation `json:\"steps\"`\n+\tSkipped string                    `json:\"skipped,omitempty\"`\n+}\n+\n+func (o *wrongControlOutcome) record(record func(map[string]any)) {\n+\tevent := map[string]any{\"event\": \"unpassable_check\", \"ok\": o.OK, \"status\": o.Status, \"steps\": o.Steps}\n+\tif o.Skipped != \"\" {\n+\t\tevent[\"skipped\"] = o.Skipped\n+\t}\n+\trecord(event)\n+}\n+\n+func (o *wrongControlOutcome) line() string {\n+\tif o.Status == \"skipped\" {\n+\t\treturn \"Wrong-implementation control: skipped: \" + o.Skipped\n+\t}\n+\treturn fmt.Sprintf(\"Wrong-implementation control: ran (%d observed step definitions)\", len(o.Steps))\n+}\n+\n+func (sh *shaping) finalWrongControl() *wrongControlOutcome {\n+\tif r := sh.unpassableResult; r != nil && sh.ready != nil && sh.ready.Failures() && r.packageHash == sh.ready.SHA256 && r.tree == sh.ready.CandidateTree {\n+\t\treturn r.outcome\n+\t}\n+\treturn nil\n+}\n+\n+// completedUnpassable retains the latest outcome for this invocation's last candidate.\n+// Only a finished judgment can be reused by a later readiness check.\n type completedUnpassable struct {\n \tpackageHash string\n \ttree        string\n \trefusal     *unpassableError\n+\toutcome     *wrongControlOutcome\n }\n \n // unpassableGate refuses a ready result in which a step definition can not pass whatever the\n@@ -623,7 +661,7 @@\n \tif !ready.Failures() {\n \t\treturn nil\n \t}\n-\tif cached := sh.unpassableResult; cached != nil && cached.packageHash == ready.SHA256 && cached.tree == ready.CandidateTree {\n+\tif cached := sh.unpassableResult; cached != nil && cached.outcome.Status == \"ran\" && cached.packageHash == ready.SHA256 && cached.tree == ready.CandidateTree {\n \t\tif cached.refusal != nil {\n \t\t\treturn cached.refusal\n \t\t}\n@@ -638,20 +676,23 @@\n \tif reason == \"\" {\n \t\tsteps, reason = judgeUnpassable(ready, run)\n \t}\n+\toutcome := &wrongControlOutcome{Status: \"ran\", OK: true, Steps: make([]wrongControlObservation, 0, len(steps))}\n+\tresult := &completedUnpassable{packageHash: ready.SHA256, tree: ready.CandidateTree, outcome: outcome}\n \tif reason != \"\" {\n-\t\trecord(map[string]any{\"event\": \"unpassable_check\", \"ok\": true, \"skipped\": reason, \"steps\": []any{}})\n+\t\toutcome.Status, outcome.Skipped = \"skipped\", reason\n+\t\toutcome.record(record)\n+\t\tremember(result)\n \t\treturn nil\n \t}\n \te := &unpassableError{}\n-\tlist := make([]any, 0, len(steps))\n \tfor _, s := range steps {\n-\t\tlist = append(list, map[string]any{\"step\": s.step, \"definition\": s.definition, \"pattern\": s.pattern, \"verdict\": s.verdict})\n+\t\toutcome.Steps = append(outcome.Steps, wrongControlObservation{Step: s.step, Definition: s.definition, Pattern: s.pattern, Verdict: s.verdict})\n \t\tif s.verdict == verdictUnpassable {\n \t\t\te.items = append(e.items, s.item())\n \t\t}\n \t}\n-\trecord(map[string]any{\"event\": \"unpassable_check\", \"ok\": len(e.items) == 0, \"steps\": list})\n-\tresult := &completedUnpassable{packageHash: ready.SHA256, tree: ready.CandidateTree}\n+\toutcome.OK = len(e.items) == 0\n+\toutcome.record(record)\n \tif len(e.items) > 0 {\n \t\tresult.refusal = e\n \t}\n"
+      },
+      "shape/shape.go": {
+        "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1186,7 +1186,7 @@\n \tif err := sh.rd.RecordPass(sh.s, sh.slug, sh.ready); err != nil {\n \t\treturn 0, err\n \t}\n-\tif err := recordShapePass(sh.root, sh.slug, sh.cfg); err != nil {\n+\tif err := recordShapePassWithControl(sh.root, sh.slug, sh.cfg, sh.finalWrongControl()); err != nil {\n \t\treturn 0, err\n \t}\n \tif err := os.Remove(draftRefusalPath(sh.root, sh.slug)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n@@ -3173,6 +3173,9 @@\n \tsh.s.Puts(\"Step files: \" + stepText)\n \tsh.s.Puts(\"Model: \" + sh.ready.Intent.ModelLine)\n \tsh.s.Puts(fmt.Sprintf(\"Scenarios: %d (%d fail now, %d pass now)\", len(sh.ready.Scenarios), failing, passing))\n+\tif c := sh.finalWrongControl(); c != nil {\n+\t\tsh.s.Puts(c.line())\n+\t}\n \tfor _, w := range sh.ready.StepWarnings {\n \t\tsh.s.Puts(w.Line())\n \t}\n"
+      },
+      "shape/shape_pass.go": {
+        "patch": "--- a/shape/shape_pass.go\n+++ b/shape/shape_pass.go\n@@ -17,10 +17,11 @@\n // directory (written by hand) has no draft and needs no record.\n \n type shapePass struct {\n-\tPackageSHA256  string `json:\"package_sha256\"`\n-\tRequestSHA256  string `json:\"request_sha256\"`\n-\tContractReview bool   `json:\"contract_review\"`\n-\tReadiness      bool   `json:\"readiness\"`\n+\tPackageSHA256  string               `json:\"package_sha256\"`\n+\tRequestSHA256  string               `json:\"request_sha256\"`\n+\tContractReview bool                 `json:\"contract_review\"`\n+\tReadiness      bool                 `json:\"readiness\"`\n+\tUnpassable     *wrongControlOutcome `json:\"unpassable_check,omitempty\"`\n }\n \n func shapePassPath(root, slug string) string {\n@@ -61,11 +62,15 @@\n // recordShapePass records that the checks passed for the current package and the receipt's\n // request.\n func recordShapePass(root, slug string, cfg *project.Config) error {\n+\treturn recordShapePassWithControl(root, slug, cfg, nil)\n+}\n+\n+func recordShapePassWithControl(root, slug string, cfg *project.Config, control *wrongControlOutcome) error {\n \thash, err := currentPackageHash(root, slug, cfg)\n \tif err != nil {\n \t\treturn err\n \t}\n-\tdata, err := json.Marshal(shapePass{PackageSHA256: hash, RequestSHA256: receiptRequestDigest(root, slug), ContractReview: true, Readiness: true})\n+\tdata, err := json.Marshal(shapePass{PackageSHA256: hash, RequestSHA256: receiptRequestDigest(root, slug), ContractReview: true, Readiness: true, Unpassable: control})\n \tif err != nil {\n \t\treturn err\n \t}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "retain skip only in the event",
+      "scenario": "A generated step cannot load under the control",
+      "step": "Then shape-report-skipped-wrong-control: the operator result and durable records say the control \"skipped\"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1186,7 +1186,7 @@\n \tif err := sh.rd.RecordPass(sh.s, sh.slug, sh.ready); err != nil {\n \t\treturn 0, err\n \t}\n-\tif err := recordShapePassWithControl(sh.root, sh.slug, sh.cfg, sh.finalWrongControl()); err != nil {\n+\tif err := recordShapePassWithControl(sh.root, sh.slug, sh.cfg, nil); err != nil {\n \t\treturn 0, err\n \t}\n \tif err := os.Remove(draftRefusalPath(sh.root, sh.slug)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n"
+        }
+      }
+    },
+    {
+      "name": "omit the operator result",
+      "scenario": "A generated step cannot load under the control",
+      "step": "Then shape-report-skipped-wrong-control: the operator result and durable records say the control \"skipped\"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -3173,9 +3173,6 @@\n \tsh.s.Puts(\"Step files: \" + stepText)\n \tsh.s.Puts(\"Model: \" + sh.ready.Intent.ModelLine)\n \tsh.s.Puts(fmt.Sprintf(\"Scenarios: %d (%d fail now, %d pass now)\", len(sh.ready.Scenarios), failing, passing))\n-\tif c := sh.finalWrongControl(); c != nil {\n-\t\tsh.s.Puts(c.line())\n-\t}\n \tfor _, w := range sh.ready.StepWarnings {\n \t\tsh.s.Puts(w.Line())\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "erase the observed no-report cause",
+      "scenario": "A generated step cannot load under the control",
+      "step": "And shape-report-skipped-wrong-control: the skip retains the no-report cause \"TypeError: Cannot convert object to primitive value at JSON.parse\" within the 200 character excerpt",
+      "files": {
+        "shape/unpassable.go": {
+          "patch": "--- a/shape/unpassable.go\n+++ b/shape/unpassable.go\n@@ -589,7 +589,7 @@\n \t}\n \ttext, err := os.ReadFile(report)\n \tif err != nil {\n-\t\treturn nil, \"the control run wrote no report (a step file may not load): \" + excerpt(res.Output), nil\n+\t\treturn nil, \"the control run wrote no report (a step file may not load): \", nil\n \t}\n \tuses, _ := os.ReadFile(log)\n \trun, reason := readControl(text, uses, tree)\n"
+        }
+      }
+    },
+    {
+      "name": "claim an observation when skipped",
+      "scenario": "A generated step cannot load under the control",
+      "step": "And shape-report-skipped-wrong-control: the retained control steps are",
+      "files": {
+        "shape/unpassable.go": {
+          "patch": "--- a/shape/unpassable.go\n+++ b/shape/unpassable.go\n@@ -680,6 +680,7 @@\n \tresult := &completedUnpassable{packageHash: ready.SHA256, tree: ready.CandidateTree, outcome: outcome}\n \tif reason != \"\" {\n \t\toutcome.Status, outcome.Skipped = \"skipped\", reason\n+\t\toutcome.Steps = append(outcome.Steps, wrongControlObservation{Verdict: verdictStandInUsed})\n \t\toutcome.record(record)\n \t\tremember(result)\n \t\treturn nil\n"
+        }
+      }
+    },
+    {
+      "name": "say a completed control skipped",
+      "scenario": "Valid control output supplies the observed verdicts",
+      "step": "Then shape-report-skipped-wrong-control: the operator result and durable records say the control \"ran\"",
+      "files": {
+        "shape/unpassable.go": {
+          "patch": "--- a/shape/unpassable.go\n+++ b/shape/unpassable.go\n@@ -676,7 +676,7 @@\n \tif reason == \"\" {\n \t\tsteps, reason = judgeUnpassable(ready, run)\n \t}\n-\toutcome := &wrongControlOutcome{Status: \"ran\", OK: true, Steps: make([]wrongControlObservation, 0, len(steps))}\n+\toutcome := &wrongControlOutcome{Status: \"skipped\", OK: true, Steps: make([]wrongControlObservation, 0, len(steps))}\n \tresult := &completedUnpassable{packageHash: ready.SHA256, tree: ready.CandidateTree, outcome: outcome}\n \tif reason != \"\" {\n \t\toutcome.Status, outcome.Skipped = \"skipped\", reason\n"
+        }
+      }
+    },
+    {
+      "name": "discard valid step verdicts",
+      "scenario": "Valid control output supplies the observed verdicts",
+      "step": "And shape-report-skipped-wrong-control: the retained control steps are",
+      "files": {
+        "shape/unpassable.go": {
+          "patch": "--- a/shape/unpassable.go\n+++ b/shape/unpassable.go\n@@ -686,7 +686,7 @@\n \t}\n \te := &unpassableError{}\n \tfor _, s := range steps {\n-\t\toutcome.Steps = append(outcome.Steps, wrongControlObservation{Step: s.step, Definition: s.definition, Pattern: s.pattern, Verdict: s.verdict})\n+\n \t\tif s.verdict == verdictUnpassable {\n \t\t\te.items = append(e.items, s.item())\n \t\t}\n"
+        }
+      }
+    }
+  ]
+}

@@ -22,7 +22,7 @@ func (r *refine) stageRevisionRecords(ready *verify.Ready) ([]revisionChange, *p
 		return nil, nil, err
 	}
 	if shapingRecordDir(r.root, r.slug) {
-		if err := recordShapePass(r.scratch, r.slug, r.cfg); err != nil {
+		if err := recordShapePass(r.scratch, r.slug, r.cfg, nil); err != nil {
 			return nil, nil, err
 		}
 	}

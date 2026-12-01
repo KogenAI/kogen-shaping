@@ -164,12 +164,16 @@ func TestUnpassableCompletedReuse(t *testing.T) {
 			if mode != "refusal" {
 				completed := checks[len(checks)-1]
 				steps := completed["steps"].([]any)
-				if len(steps) != 1 || steps[0].(map[string]any)["verdict"] != verdictStandInUsed || completed["ok"] != true {
+				if len(steps) != 1 || steps[0].(map[string]any)["verdict"] != verdictStandInUsed || completed["ok"] != true || completed["status"] != "ran" {
 					t.Fatalf("completed judgment: %v", completed)
 				}
 			}
-			if mode == "skipped" && checks[0]["skipped"] == nil {
+			if mode == "skipped" && (checks[0]["skipped"] == nil || checks[0]["status"] != "skipped" || len(checks[0]["steps"].([]any)) != 0) {
 				t.Fatalf("first control not skipped: %v", checks)
+			}
+			sh.ready = second
+			if mode != "refusal" && (sh.finalUnpassable() == nil || sh.finalUnpassable().Status != "ran") {
+				t.Fatalf("final candidate outcome: %+v", sh.finalUnpassable())
 			}
 			if mode == "error" && (e1 == nil || e2 != nil) {
 				t.Fatalf("error retry: %v, %v", e1, e2)

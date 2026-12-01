@@ -1186,7 +1186,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	if err := sh.rd.RecordPass(sh.s, sh.slug, sh.ready); err != nil {
 		return 0, err
 	}
-	if err := recordShapePass(sh.root, sh.slug, sh.cfg); err != nil {
+	if err := recordShapePass(sh.root, sh.slug, sh.cfg, sh.finalUnpassable()); err != nil {
 		return 0, err
 	}
 	if err := os.Remove(draftRefusalPath(sh.root, sh.slug)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -3173,6 +3173,13 @@ func (sh *shaping) printReady(added []string, usageLine string) int {
 	sh.s.Puts("Step files: " + stepText)
 	sh.s.Puts("Model: " + sh.ready.Intent.ModelLine)
 	sh.s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(sh.ready.Scenarios), failing, passing))
+	if control := sh.finalUnpassable(); control != nil {
+		if control.Status == "skipped" {
+			sh.s.Puts("Wrong-implementation control: skipped: " + control.Skipped)
+		} else {
+			sh.s.Puts(fmt.Sprintf("Wrong-implementation control: ran (%d observed step definitions)", len(control.Steps)))
+		}
+	}
 	for _, w := range sh.ready.StepWarnings {
 		sh.s.Puts(w.Line())
 	}

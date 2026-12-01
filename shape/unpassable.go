@@ -601,6 +601,22 @@ type completedUnpassable struct {
 	packageHash string
 	tree        string
 	refusal     *unpassableError
+	outcome     *unpassableOutcome
+}
+
+type unpassableOutcome struct {
+	Status  string `json:"status"`
+	OK      bool   `json:"ok"`
+	Steps   []any  `json:"steps"`
+	Skipped string `json:"skipped,omitempty"`
+}
+
+func (sh *shaping) finalUnpassable() *unpassableOutcome {
+	r := sh.unpassableResult
+	if r == nil || sh.ready == nil || !sh.ready.Failures() || r.packageHash != sh.ready.SHA256 || r.tree != sh.ready.CandidateTree {
+		return nil
+	}
+	return r.outcome
 }
 
 // unpassableGate refuses a ready result in which a step definition can not pass whatever the
@@ -621,9 +637,10 @@ func (sh *shaping) unpassableGateInto(ctx context.Context, ready *verify.Ready, 
 		}
 	}
 	if !ready.Failures() {
+		remember(nil)
 		return nil
 	}
-	if cached := sh.unpassableResult; cached != nil && cached.packageHash == ready.SHA256 && cached.tree == ready.CandidateTree {
+	if cached := sh.unpassableResult; cached != nil && cached.packageHash == ready.SHA256 && cached.tree == ready.CandidateTree && cached.outcome.Status == "ran" {
 		if cached.refusal != nil {
 			return cached.refusal
 		}
@@ -639,7 +656,9 @@ func (sh *shaping) unpassableGateInto(ctx context.Context, ready *verify.Ready, 
 		steps, reason = judgeUnpassable(ready, run)
 	}
 	if reason != "" {
-		record(map[string]any{"event": "unpassable_check", "ok": true, "skipped": reason, "steps": []any{}})
+		outcome := &unpassableOutcome{Status: "skipped", OK: true, Skipped: reason, Steps: []any{}}
+		record(map[string]any{"event": "unpassable_check", "status": outcome.Status, "ok": outcome.OK, "skipped": outcome.Skipped, "steps": outcome.Steps})
+		remember(&completedUnpassable{packageHash: ready.SHA256, tree: ready.CandidateTree, outcome: outcome})
 		return nil
 	}
 	e := &unpassableError{}
@@ -650,8 +669,9 @@ func (sh *shaping) unpassableGateInto(ctx context.Context, ready *verify.Ready, 
 			e.items = append(e.items, s.item())
 		}
 	}
-	record(map[string]any{"event": "unpassable_check", "ok": len(e.items) == 0, "steps": list})
-	result := &completedUnpassable{packageHash: ready.SHA256, tree: ready.CandidateTree}
+	outcome := &unpassableOutcome{Status: "ran", OK: len(e.items) == 0, Steps: list}
+	record(map[string]any{"event": "unpassable_check", "status": outcome.Status, "ok": outcome.OK, "steps": outcome.Steps})
+	result := &completedUnpassable{packageHash: ready.SHA256, tree: ready.CandidateTree, outcome: outcome}
 	if len(e.items) > 0 {
 		result.refusal = e
 	}

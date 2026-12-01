@@ -44,7 +44,7 @@ func TestShapeRevisionInterruptDuringPublicationRestoresTopologyAndRecords(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recordShapePass(f.Root, shpSlug, cfg); err != nil {
+	if err := recordShapePass(f.Root, shpSlug, cfg, nil); err != nil {
 		t.Fatal(err)
 	}
 	ready, packageFacts := f.read(readiness), f.read(facts)
@@ -117,7 +117,7 @@ func TestShapeRevisionRecoversPendingPublicationAfterProcessLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recordShapePass(f.Root, shpSlug, cfg); err != nil {
+	if err := recordShapePass(f.Root, shpSlug, cfg, nil); err != nil {
 		t.Fatal(err)
 	}
 	const otherCheckpoint = ".kogen/local/shaping/neighbour/state.json"
