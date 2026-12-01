@@ -3,11 +3,11 @@ package shape
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KogenAI/kogen-loop/sys"
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
@@ -50,8 +50,9 @@ func TestTimeTargetPromptTellsShaperToConverge(t *testing.T) {
 	}
 }
 
-// TestTimeTargetPromptNoElapsedStop: three 500 s rounds (two refused submissions, then a read) still get a fourth request.
-func TestTimeTargetPromptNoElapsedStop(t *testing.T) {
+// TestTimeTargetPromptBudgetStop: three 500 s rounds of refused submissions spend the charged budget
+// before a third request; the time line states the remaining budget.
+func TestTimeTargetPromptBudgetStop(t *testing.T) {
 	w := responsesWire
 	bad := func(p string) shpStep {
 		return w.shapeSubmit(p, map[string]any{"files": []any{map[string]any{"path": p, "content": "x\n"}}})
@@ -66,16 +67,8 @@ func TestTimeTargetPromptNoElapsedStop(t *testing.T) {
 		return nil
 	}
 	_, err := f.shape("Bound shaping.")
-	msg := ""
-	if err != nil {
-		msg = strings.ToLower(err.Error())
-		if e, ok := sys.AsError(err); ok {
-			msg += " " + strings.ToLower(e.Detail+" "+strings.Join(e.Lines, " "))
-		}
-	}
-	if strings.Contains(msg, "budget") || strings.Contains(msg, "ceiling") {
-		t.Errorf("the run names a budget or ceiling: %s", msg)
-	}
+	shpWantError(t, err, "shape", "invalid_output", "the shaper used its 15-minute shaping budget", 1)
+	shpEq(t, "requests", len(f.Prov.requests()), 2)
 	var lines []string
 	for _, r := range f.Prov.requests() {
 		all := timeLineRE.FindAllString(shpBody(r), -1)
@@ -83,19 +76,12 @@ func TestTimeTargetPromptNoElapsedStop(t *testing.T) {
 			lines = append(lines, all[len(all)-1])
 		}
 	}
-	if len(f.Prov.requests()) < 4 || len(lines) < 4 {
-		t.Fatalf("requests = %d, time lines = %d, want at least four of each", len(f.Prov.requests()), len(lines))
-	}
 	want := []string{
-		"Time: 0 min elapsed. Target: 15 minutes usual, 20 minutes upper end.",
-		"Time: 8 min 20 s elapsed. Target: 15 minutes usual, 20 minutes upper end.",
-		"Time: 16 min 40 s elapsed. Target: 15 minutes usual, 20 minutes upper end.",
-		"Time: 25 min elapsed. Target: 15 minutes usual, 20 minutes upper end.",
+		"Time: 0 min elapsed, 15 min remaining of the 15-minute shaping budget.",
+		"Time: 8 min 20 s elapsed, 6 min 40 s remaining of the 15-minute shaping budget.",
 	}
-	for i, w := range want {
-		if lines[i] != w {
-			t.Errorf("time line %d = %q, want %q", i+1, lines[i], w)
-		}
+	if !slices.Equal(lines, want) {
+		t.Errorf("time lines = %q, want %q", lines, want)
 	}
 }
 
@@ -153,7 +139,7 @@ func TestTimeTargetPromptShapeTimeEventUnchanged(t *testing.T) {
 		ev.Interval("model_checks", b, b+60000)
 		ev.CheckSpan(b, b+60000)
 	})
-	if want := `{"acceptance timeout":[],"checks_ms":60000,"contract_ms":0,"elapsed_ms":160000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":0,"model_checks_ms":60000,"own check seconds":60,"readiness_ms":0,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":0,"static_uncharged_ms":0}`; decisionOnly != want {
+	if want := `{"acceptance timeout":[],"checks_ms":60000,"contract_ms":0,"elapsed_ms":160000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":0,"local_uncharged_ms":0,"model_checks_ms":60000,"own check seconds":60,"readiness_ms":0,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":0,"static_uncharged_ms":0}`; decisionOnly != want {
 		t.Errorf("decision-only shape_time =\n%s\nwant\n%s", decisionOnly, want)
 	}
 	readinessStatic := account(func(ev *Evidence, clock *shpClock) {
@@ -164,7 +150,7 @@ func TestTimeTargetPromptShapeTimeEventUnchanged(t *testing.T) {
 		ev.Interval("static", b+200000, b+320000)
 		ev.CheckSpan(b, b+320000)
 	})
-	if want := `{"acceptance timeout":[],"checks_ms":320000,"contract_ms":0,"elapsed_ms":420000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":320000,"model_checks_ms":0,"own check seconds":320,"readiness_ms":300000,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":120000,"static_uncharged_ms":0}`; readinessStatic != want {
+	if want := `{"acceptance timeout":[],"checks_ms":320000,"contract_ms":0,"elapsed_ms":420000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":320000,"local_uncharged_ms":320000,"model_checks_ms":0,"own check seconds":320,"readiness_ms":300000,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":120000,"static_uncharged_ms":0}`; readinessStatic != want {
 		t.Errorf("readiness and static shape_time =\n%s\nwant\n%s", readinessStatic, want)
 	}
 }

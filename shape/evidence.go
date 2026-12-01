@@ -217,6 +217,22 @@ func (e *Evidence) StaticUnchargedTime() time.Duration {
 	return time.Duration(e.unchargedMS) * time.Millisecond
 }
 
+// LocalUnchargedTime is the union of the completed readiness observation and static check spans at
+// or after start (a Millis value), overlaps counted once: the local check wall time the charged
+// shaping time excludes.
+func (e *Evidence) LocalUnchargedTime(start int64) time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var spans [][2]int64
+	for _, s := range slices.Concat(e.intervals["readiness"], e.intervals["static"]) {
+		a, b := max(s[0], start), max(s[1], start)
+		if b > a {
+			spans = append(spans, [2]int64{a, b})
+		}
+	}
+	return time.Duration(Union(spans)) * time.Millisecond
+}
+
 // ShaperRound adds one external main round's span a to b (Millis values). model is the
 // round's model time, nil when unknown.
 func (e *Evidence) ShaperRound(a, b int64, model *int64) {
@@ -631,7 +647,8 @@ func (e *Evidence) Finish() error {
 			"shaper_model_ms": nullable(acct.Model), "shaper_tools_ms": nullable(acct.Tools),
 			"install_ms": acct.Install, "checks_ms": acct.Checks,
 			"static_ms": acct.Static, "static_uncharged_ms": acct.StaticUncharged, "model_checks_ms": acct.ModelChecks, "own check seconds": float64(acct.Checks) / 1000, "acceptance timeout": timedOut, "contract_ms": acct.Contract, "readiness_ms": acct.Readiness, "gap_ms": acct.Gap,
-			"local_check_ms": acct.LocalCheck,
+			"local_check_ms":     acct.LocalCheck,
+			"local_uncharged_ms": acct.LocalCheck,
 		})
 		e.mu.Lock()
 		e.spent = acct

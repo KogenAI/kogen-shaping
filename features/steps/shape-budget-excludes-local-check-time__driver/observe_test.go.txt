@@ -1,0 +1,140 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// This supplied harness observes Shape's charged time, budget stop and wall-clock ceiling with fake clocks and
+// scripted checks; it is not a test the implementation must write.
+func TestShapeLocalUnchargedObservation(t *testing.T) {
+	out := map[string]any{}
+	re := regexp.MustCompile(`Time: [^\n"\\]*\.`)
+	// round is one scripted shaping: every main shaper request takes request, and every submission then runs one
+	// static check that takes local (a negative local configures no check at all). Every Kogen model check request
+	// that is not a decision or literal check takes decision. ids name the submissions.
+	round := func(request, local, decision time.Duration, ids ...string) map[string]any {
+		clock := newBudgetClock()
+		base := clock.Now()
+		s := stmNew(t, []string{"local"}, stcFns(clock, map[string]stcSpec{"local": {local, 0, false}}), ids...)
+		if local < 0 {
+			s.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: []\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+			s.git("add", "-A")
+			s.git("commit", "-qm", "no checks")
+		}
+		s.Now = clock.Now
+		var starts []int
+		s.Prov.route = func(req map[string]any) *shpStep {
+			switch {
+			case decisionRequest(req):
+			case literalRequest(req):
+			case !re.MatchString(shpBody(req)):
+				clock.Advance(decision)
+			default:
+				starts = append(starts, int(clock.Now().Sub(base)/time.Second))
+				clock.Advance(request)
+			}
+			return nil
+		}
+		exit, err := s.shape("Add calc.is_even(n).")
+		var lines []string
+		for _, r := range s.Prov.requests() {
+			if decisionRequest(r) || literalRequest(r) {
+				continue
+			}
+			if all := re.FindAllString(shpBody(r), -1); len(all) > 0 {
+				lines = append(lines, all[len(all)-1])
+			}
+		}
+		res := map[string]any{"exit": exit, "requests": len(starts), "request_starts_s": starts, "time_lines": lines}
+		if e, ok := sys.AsError(err); ok {
+			res["class"], res["reason"], res["detail"] = e.Class, e.Reason, e.Detail
+			res["budget_detail"] = strings.HasPrefix(e.Detail, "the shaper used its 15-minute shaping budget")
+			res["ceiling_detail"] = strings.HasPrefix(e.Detail, "the shaping reached its 45-minute wall-clock ceiling")
+		}
+		times := shpNamed(s.events(), "shape_time")
+		counts := shpNamed(s.events(), "shaping_turn_counts")
+		if len(times) == 1 {
+			res["local_uncharged_ms"] = times[0]["local_uncharged_ms"]
+		}
+		if len(counts) > 0 {
+			res["budget_seconds"] = counts[len(counts)-1]["budget_seconds"]
+		}
+		return res
+	}
+	pick := func(m map[string]any, keys ...string) map[string]any {
+		r := map[string]any{}
+		for _, k := range keys {
+			r[k] = m[k]
+		}
+		return r
+	}
+	out["static_alone"] = pick(round(100*time.Second, 120*time.Second, 0, "c1"), "exit", "requests", "time_lines", "local_uncharged_ms")
+	out["three_rounds"] = pick(round(100*time.Second, 400*time.Second, 0, "c1", "c2", "c3"), "exit", "requests", "request_starts_s", "time_lines", "budget_seconds", "local_uncharged_ms")
+	out["ceiling"] = pick(round(100*time.Second, 1200*time.Second, 0, "c1", "c2", "c3", "c4", "c5"), "exit", "requests", "request_starts_s", "class", "reason", "ceiling_detail", "budget_detail")
+	out["no_local_work"] = pick(round(200*time.Second, -1, 150*time.Second, "c1", "c2", "c3", "c4", "c5"), "exit", "requests", "request_starts_s", "time_lines", "class", "reason", "ceiling_detail", "budget_detail", "local_uncharged_ms")
+	// The union of overlapping spans counts once in the shape_time event.
+	account := func(build func(ev *Evidence, clock *shpClock)) map[string]any {
+		ev, clock, dir := newTestEvidence(t)
+		ev.AccountTime()
+		build(ev, clock)
+		if err := ev.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		got := shpNamed(readEvents(t, dir), "shape_time")
+		if len(got) != 1 {
+			t.Fatalf("shape_time events: %d", len(got))
+		}
+		return map[string]any{"elapsed_ms": got[0]["elapsed_ms"], "local_uncharged_ms": got[0]["local_uncharged_ms"], "static_uncharged_ms": got[0]["static_uncharged_ms"]}
+	}
+	shaperRound := func(ev *Evidence, clock *shpClock, ms int64) {
+		a := ev.Millis()
+		clock.advance(ms)
+		ev.ShaperRound(a, ev.Millis(), nil)
+	}
+	out["union_together"] = account(func(ev *Evidence, clock *shpClock) {
+		shaperRound(ev, clock, 100000)
+		b := ev.Millis()
+		clock.advance(300000)
+		ev.Interval("readiness", b, b+300000)
+		ev.Interval("static", b, b+120000)
+		ev.CheckSpan(b, b+300000)
+	})
+	out["union_staggered"] = account(func(ev *Evidence, clock *shpClock) {
+		shaperRound(ev, clock, 100000)
+		b := ev.Millis()
+		clock.advance(320000)
+		ev.Interval("readiness", b, b+300000)
+		ev.Interval("static", b+200000, b+320000)
+		ev.CheckSpan(b, b+320000)
+	})
+	out["union_decision_only"] = account(func(ev *Evidence, clock *shpClock) {
+		shaperRound(ev, clock, 100000)
+		b := ev.Millis()
+		clock.advance(60000)
+		ev.Interval("model_checks", b, b+60000)
+		ev.CheckSpan(b, b+60000)
+	})
+	out["union_three_readiness"] = account(func(ev *Evidence, clock *shpClock) {
+		for i := 0; i < 3; i++ {
+			shaperRound(ev, clock, 100000)
+			b := ev.Millis()
+			clock.advance(400000)
+			ev.Interval("readiness", b, b+400000)
+			ev.CheckSpan(b, b+400000)
+		}
+	})
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("LUO_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

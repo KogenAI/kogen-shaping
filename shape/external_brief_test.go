@@ -54,9 +54,9 @@ func TestExternalShapeRoundsStateElapsedTimeAndTarget(t *testing.T) {
 	if len(x.inputs) < 2 {
 		t.Fatalf("%d rounds, want 2", len(x.inputs))
 	}
-	shpContains(t, "round 1 dynamic text", x.starts[0].Brief.Dynamic, "Time: 0 min elapsed. Target: 15 minutes usual, 20 minutes upper end.")
+	shpContains(t, "round 1 dynamic text", x.starts[0].Brief.Dynamic, "Time: 0 min elapsed, 15 min remaining of the 15-minute shaping budget.")
 	shpEq(t, "round 1 feedback", x.inputs[0].Feedback, "")
-	shpContains(t, "round 2 feedback", x.inputs[1].Feedback, "Time: 6 min elapsed. Target: 15 minutes usual, 20 minutes upper end.")
+	shpContains(t, "round 2 feedback", x.inputs[1].Feedback, "Time: 6 min elapsed, 9 min remaining of the 15-minute shaping budget.")
 }
 
 func TestExternalRefineBriefCarriesGuidanceAndTime(t *testing.T) {
@@ -81,8 +81,8 @@ func TestExternalRefineBriefCarriesGuidanceAndTime(t *testing.T) {
 	for _, part := range externalGuidanceParts {
 		shpContains(t, "stable brief", x.starts[0].Brief.Stable, part)
 	}
-	shpContains(t, "round 1 dynamic text", x.starts[0].Brief.Dynamic, "Time: 0 min elapsed. Target: 15 minutes usual, 20 minutes upper end.")
-	shpContains(t, "round 2 feedback", x.inputs[1].Feedback, "Time: 6 min elapsed. Target: 15 minutes usual, 20 minutes upper end.")
+	shpContains(t, "round 1 dynamic text", x.starts[0].Brief.Dynamic, "Time: 0 min elapsed, 15 min remaining of the 15-minute shaping budget.")
+	shpContains(t, "round 2 feedback", x.inputs[1].Feedback, "Time: 6 min elapsed, 9 min remaining of the 15-minute shaping budget.")
 }
 
 // noTimeLine is an external round's feedback without the leading time line.
