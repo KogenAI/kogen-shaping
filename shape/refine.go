@@ -1375,6 +1375,17 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 			return "", refineOutcome{}, refineConstraint(refineTopology)
 		}
 	}
+	bound, err := r.contractReviewSource()
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	problems, err := boundaryProblemsAt(r.scratch, r.slug, bound.request)
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	if len(problems) > 0 {
+		return r.refused(attempt, contractGate, "invalid submission:\n"+strings.Join(problems, "\n"))
+	}
 	// Unparseable Model metadata is a correctable lint failure, not proof of model removal.
 	// Readiness rejects it before any candidate can publish.
 

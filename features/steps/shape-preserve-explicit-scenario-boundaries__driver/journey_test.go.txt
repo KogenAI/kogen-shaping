@@ -1,0 +1,258 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+const boundaryOutcomes = "Check the release handoff, accepted version, exact link and evidence, and product isolation."
+const boundaryCount = "Keep four original acceptance scenarios."
+const boundaryNames = `
+## Acceptance
+1. Release handoff. Outcome: the handoff is available.
+2. Accepted version. Outcome: the accepted version is shown.
+3. Exact link and evidence. Outcome: the exact link opens the evidence.
+4. Product isolation. Outcome: another product is excluded.
+`
+
+const boundaryGrouped = `Feature: Check the release
+  Scenario: Release handoff
+    Then is-even: release check "handoff" passes
+  Scenario: Accepted version
+    Then is-even: release check "version" passes
+  Scenario: Exact link and evidence with product isolation
+    Then is-even: release check "link" passes
+    And is-even: release check "isolation" passes
+`
+
+const boundarySplit = `Feature: Check the release
+  Scenario: Release handoff
+    Then is-even: release check "handoff" passes
+  Scenario: Accepted version
+    Then is-even: release check "version" passes
+  Scenario: Exact link and evidence
+    Then is-even: release check "link" passes
+  Scenario: Product isolation
+    Then is-even: release check "isolation" passes
+`
+
+const boundarySteps = `const {Then} = require('@cucumber/cucumber');
+const assert = require('node:assert/strict');
+Then('is-even: release check {string} passes', function (key) {
+  assert.strictEqual(require('../../calc.js')[key], true, 'release check ' + key);
+});
+`
+
+type boundaryOutcome struct {
+	Exit  int    `json:"exit"`
+	Error string `json:"error"`
+}
+
+func boundaryResult(exit int, err error) boundaryOutcome {
+	out := boundaryOutcome{Exit: exit}
+	if e, ok := sys.AsError(err); ok {
+		out.Error = e.Class + "/" + e.Reason
+	} else if err != nil {
+		out.Error = err.Error()
+	}
+	return out
+}
+
+func boundaryFeature(text string) map[string]any {
+	return map[string]any{"files": []any{map[string]any{"path": project.FeaturePath(shpSlug), "content": text}}}
+}
+
+func boundaryPackage(text string) map[string]any {
+	files := boundaryFeature(text)["files"].([]any)
+	intent := strings.Replace(shpScopedIntentMD, "calc.is_even(n) returns True for even integers.", boundaryOutcomes, 1)
+	intent = strings.Replace(intent, "# Add an is-even check", "# Check the release outcomes", 1)
+	intent = strings.Replace(intent, "- Non-integers raise TypeError.", "- Check the release outcomes.", 1)
+	intent = strings.Replace(intent, "- The request asks for is_even; the feature covers it.", "- addressed: All four outcomes appear in acceptance.feature.", 1)
+	intent = strings.Replace(intent, "- is_even returns True for even integers: add test_is_even in tests/test_calc.py (unit)", "- Release outcomes: acceptance.feature (scenario)", 1)
+	return map[string]any{"files": append(files, map[string]any{"path": project.IntentMDPath(shpSlug), "content": intent}, map[string]any{"path": "features/steps/is-even__steps.js", "content": boundarySteps})}
+}
+
+func boundaryFixture(t *testing.T, red bool, steps ...shpStep) *shpFx {
+	f := newShpFx(t, steps...)
+	tools := fixtureTools(f.S)
+	if tools.Node == "" || tools.Cucumber == "" {
+		t.Fatal("TestExplicitBoundaryJourney ./shape requires KOGEN_NODE and KOGEN_CUCUMBER")
+	}
+	f.write("calc.js", fmt.Sprintf("module.exports = {handoff:true, version:true, link:true, isolation:%t};\n", !red))
+	f.write("accept.sh", "#!/bin/sh\nNODE_PATH="+ShellQuote(tools.Cucumber)+" exec "+ShellQuote(tools.Node)+" "+ShellQuote(filepath.Join(tools.Cucumber, "@cucumber/cucumber/bin/cucumber.js"))+" --strict --require 'features/steps/is-even__*.js' --format \"message:$KOGEN_ACCEPTANCE_REPORT\" \"$KOGEN_ACCEPTANCE_FEATURES\"\n")
+	f.git("add", "calc.js", "accept.sh")
+	f.git("commit", "-qm", "Seed synthetic release outcomes and use real Cucumber")
+	return f
+}
+
+// Plant an old native receipt, Shape pass and actual readiness observation for the same package,
+// without running the new source comparison. This is the input an upgraded Approve receives.
+func boundaryLegacy(t *testing.T, f *shpFx, request string) {
+	for _, raw := range boundaryPackage(boundaryGrouped)["files"].([]any) {
+		file := raw.(map[string]any)
+		f.write(file["path"].(string), file["content"].(string))
+	}
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, err := project.CaptureOrigin(f.Root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := project.CaptureSource(f.Root, shpSlug, cfg, project.ShapeSource{Request: request, Origin: origin}); err != nil {
+		t.Fatal(err)
+	}
+	rd := &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg, Tools: fixtureTools(f.S)}
+	ready, err := rd.Check(context.Background(), f.S, shpSlug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready.Failures() {
+		t.Fatalf("legacy fixture must be green: %+v", ready.Scenarios)
+	}
+	if err := rd.RecordPass(f.S, shpSlug, ready); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordShapePass(f.Root, shpSlug, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if rd.Cached(f.S, shpSlug) == nil || unmatchedPass(f.Root, shpSlug, cfg) {
+		t.Fatal("legacy fixture must have matching native cached passes")
+	}
+}
+
+func TestExplicitBoundaryJourney(t *testing.T) {
+	mode := os.Getenv("BOUNDARY_JOURNEY")
+	var f *shpFx
+	request := boundaryOutcomes
+	out := map[string]any{}
+	switch mode {
+	case "grouped", "named", "outcomes":
+		feature := boundaryGrouped
+		switch mode {
+		case "grouped":
+			request += "\n" + boundaryCount + boundaryNames
+		case "named":
+			request += boundaryNames
+			feature += "  Scenario: Extra smoke check\n    Then is-even: release check \"handoff\" passes\n"
+		case "outcomes":
+			request += "\nThe previous draft had four acceptance scenarios."
+		}
+		f = boundaryFixture(t, false, shpSubmit("draft", boundaryPackage(feature)), shpSubmit("repeat", boundaryFeature(feature)), shpSubmit("last", boundaryFeature(feature)))
+	case "corrected":
+		request += "\n" + boundaryCount + boundaryNames
+		f = boundaryFixture(t, false, shpSubmit("group", boundaryPackage(boundaryGrouped)), shpSubmit("split", boundaryFeature(boundarySplit)))
+	case "retry":
+		request += "\n" + boundaryCount + boundaryNames
+		f = boundaryFixture(t, true, shpSubmit("split", boundaryPackage(boundarySplit)), shpSubmit("group", boundaryFeature(boundaryGrouped)), shpSubmit("restore", boundaryFeature(boundarySplit)), shpSubmit("ack", boundaryFeature(boundarySplit)))
+	case "legacy":
+		f = boundaryFixture(t, false)
+		boundaryLegacy(t, f, request+"\n"+boundaryCount)
+	default:
+		t.Fatalf("unknown TestExplicitBoundaryJourney ./shape case %q", mode)
+	}
+	if mode != "legacy" {
+		exit, err := f.shape(request)
+		out["shape"] = boundaryResult(exit, err)
+		out["sourceReceipt"] = f.exists(filepath.ToSlash(strings.TrimPrefix(project.SourcePath(f.Root, shpSlug), f.Root+string(filepath.Separator))))
+		out["shapePass"] = f.exists(".kogen/local/shaping/is-even/passed.json")
+		if mode == "retry" || mode == "corrected" {
+			refusals := []any{}
+			for _, e := range shpNamed(f.events(), "submission_refused") {
+				refusals = append(refusals, map[string]any{"attempt": e["attempt"], "problems": e["problems"]})
+			}
+			out["refusals"] = refusals
+			var feedback []string
+			for _, line := range strings.Split(shpOutputsForBoundary(f, "group"), "\n") {
+				if strings.Contains(line, "Explicit acceptance scenario") {
+					feedback = append(feedback, line)
+				}
+			}
+			out["groupFeedback"] = feedback
+			out["reviewReuses"] = len(shpNamed(f.events(), "readiness_review_reused"))
+			out["sawRed"] = strings.Contains(shpOutputsForBoundary(f, "split"), "assertion") || strings.Contains(shpOutputsForBoundary(f, "split"), "AssertionError")
+			out["finalSplit"] = f.read(project.FeaturePath(shpSlug)) == boundarySplit
+		}
+		out["draftIsGrouped"] = f.read(project.FeaturePath(shpSlug)) == boundaryGrouped
+		if f.exists(".kogen/local/shaping/is-even/not-ready.json") {
+			var latch struct {
+				Problems []string `json:"problems"`
+			}
+			if err := json.Unmarshal([]byte(f.read(".kogen/local/shaping/is-even/not-ready.json")), &latch); err != nil {
+				t.Fatal(err)
+			}
+			out["latchProblem"] = firstBoundaryLine(latch.Problems)
+			out["latchProblems"] = latch.Problems
+		}
+	}
+	sha, err := RecheckDraftHash(f.Root, shpSlug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []string{"card", "hash"} {
+		prefix := ""
+		if form == "hash" {
+			prefix = sha
+		}
+		f.newSession()
+		exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: prefix, By: "Fixture", Tools: fixtureTools(f.S)})
+		out[form] = boundaryResult(exit, err)
+		labels := []string{}
+		for _, line := range strings.Split(f.Stdout.String(), "\n") {
+			if s, ok := strings.CutPrefix(line, "  - "); ok && (strings.HasSuffix(s, " (passes now)") || strings.HasSuffix(s, " (fails now)")) {
+				labels = append(labels, s)
+			}
+		}
+		if form == "card" {
+			out["labels"] = labels
+			out["offeredHash"] = strings.Contains(f.Stdout.String(), "kogen intent approve "+shpSlug+" "+sha+"\n")
+		}
+		if e, ok := sys.AsError(err); ok {
+			out[form+"Problem"] = firstBoundaryLine(e.Lines)
+		}
+		approval, err := project.ReadApproval(f.Root, shpSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if approval == nil {
+			out[form+"Marker"] = "absent"
+		} else if approval.SHA256 == sha {
+			out[form+"Marker"] = "exact hash"
+		} else {
+			out[form+"Marker"] = "different hash"
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("BOUNDARY_REPORT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func firstBoundaryLine(lines []string) string {
+	if len(lines) > 0 {
+		return lines[0]
+	}
+	return ""
+}
+
+func shpOutputsForBoundary(f *shpFx, id string) string {
+	for _, req := range f.Prov.requests() {
+		if x := shpOutputs(req)[id]; x != "" {
+			return x
+		}
+	}
+	return ""
+}

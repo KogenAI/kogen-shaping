@@ -168,6 +168,22 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	if err != nil {
 		return 0, err
 	}
+	if source != nil {
+		r := &refine{root: root, slug: slug, source: source}
+		bound, err := r.contractReviewSource()
+		if err != nil {
+			return 0, err
+		}
+		problems, err := boundaryProblemsAt(root, slug, bound.request)
+		if err != nil {
+			return 0, err
+		}
+		if len(problems) > 0 {
+			e := sys.Fail("intent", "not_ready", problems[0], 1)
+			e.Lines = problems
+			return 0, e
+		}
+	}
 	home := s.Getenv("HOME")
 	if home == "" {
 		home, _ = os.UserHomeDir()
@@ -187,8 +203,11 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		return 0, err
 	}
 	sha := project.Hash(root, baseline)
-	if prefix != "" && sha != before {
-		return 0, approveMismatch(slug, sha, prefix)
+	if sha != before {
+		if prefix != "" {
+			return 0, approveMismatch(slug, sha, prefix)
+		}
+		return 0, sys.Fail("intent", "not_ready", "candidate changed during readiness; review again", 1)
 	}
 	if !rd.Current(s, slug, ready) {
 		return 0, sys.Fail("intent", "not_ready", "readiness inputs changed; review again", 1)

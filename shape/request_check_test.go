@@ -53,3 +53,28 @@ func TestRepairProtectedDemands(t *testing.T) {
 		t.Errorf("unprotected file changed: %q %v", got, files)
 	}
 }
+
+func TestExplicitBoundaryProblems(t *testing.T) {
+	feature := "Feature: x\n Scenario: Alpha\n  Then a\n Scenario Outline: Beta\n  Then <x>\n  Examples:\n   | x |\n   | a |\n   | b |\n"
+	cases := []struct {
+		name, request string
+		want          int
+	}{
+		{"names and count", "Keep two original acceptance scenarios.\n## Acceptance\n1. Alpha. Outcome: a\n2. Beta. Outcome: b", 0},
+		{"duplicate required name", "## Acceptance\n1. Alpha. Outcome: a\n2. alpha. Outcome: b", 1},
+		{"missing name", "## Acceptance\n1. Alpha. Outcome: a\n2. Gamma. Outcome: b", 1},
+		{"minimum", "Keep three scenarios.", 1},
+		{"exact", "Provide exactly one scenario.", 1},
+		{"exact zero", "Provide exactly 0 scenarios.", 1},
+		{"all distinct", "Keep all three distinct scenarios.", 1},
+		{"historical have", "Earlier drafts have four scenarios.", 0},
+		{"history and outcomes", "The previous draft had four acceptance scenarios. Check alpha and beta.", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := explicitBoundaryProblems(c.request, feature); len(got) != c.want {
+				t.Fatalf("got %q, want %d problems", got, c.want)
+			}
+		})
+	}
+}

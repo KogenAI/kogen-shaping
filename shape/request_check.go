@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/KogenAI/kogen-coordinator/project"
@@ -249,4 +250,100 @@ func checkRequest(s *sys.Session, root string, cfg *project.Config, request stri
 			", which is protected, and added a line saying the change must not touch it")
 	}
 	return repaired, nil
+}
+
+// explicitBoundaryProblems compares only boundaries declared by the request with parsed declarations.
+func explicitBoundaryProblems(request, feature string) []string {
+	countRe := regexp.MustCompile(`(?i)\b(?:keep|retain|preserve|supply|provide|require|include|write|use)\s+(?:(exactly|at least)\s+)?(?:all\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:original|independent|separate|distinct|named|acceptance|required)\s+)*scenarios?\b`)
+	count, exact := 0, false
+	var countMatch []string
+	for _, sentence := range requestSentenceRe.Split(request, -1) {
+		if !requestNegationRe.MatchString(sentence) {
+			if m := countRe.FindStringSubmatch(sentence); m != nil {
+				countMatch = m
+				break
+			}
+		}
+	}
+	if m := countMatch; m != nil {
+		words := map[string]int{"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+		count = words[strings.ToLower(m[2])]
+		if count == 0 {
+			count, _ = strconv.Atoi(m[2])
+		}
+		exact = strings.EqualFold(m[1], "exactly")
+	}
+	var names []string
+	for _, sc := range requestScenarios(request) {
+		if sc.outcome == "" {
+			continue
+		}
+		loc := requestOutcomeRe.FindStringIndex(sc.text)
+		name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(sc.text[:loc[0]]), ".:;- "))
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	// Explicit Gherkin-style scenario headings in the request also name boundaries.
+	nameRe := regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?scenario(?: outline)?:\s*(.+?)\s*$`)
+	for _, line := range strings.Split(request, "\n") {
+		if m := nameRe.FindStringSubmatch(line); m != nil {
+			names = append(names, m[1])
+		}
+	}
+	if countMatch == nil && len(names) == 0 {
+		return nil
+	}
+	scenarios, err := project.ParseGherkin(feature)
+	if err != nil {
+		return nil
+	}
+	normalize := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+	matches := map[string]int{}
+	seen := map[int]bool{}
+	total := 0
+	for _, sc := range scenarios {
+		name, line := sc.Name, sc.Line
+		if sc.Outline != nil {
+			name, line = sc.Outline.Name, sc.Outline.Line
+		}
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		total++
+		matches[normalize(name)]++
+	}
+	var problems []string
+	if countMatch != nil && (total < count || exact && total != count) {
+		qualifier := "at least"
+		if exact {
+			qualifier = "exactly"
+		}
+		problems = append(problems, fmt.Sprintf("Explicit acceptance scenario count: request requires %s %d independent declarations; acceptance.feature declares %d.", qualifier, count, total))
+	}
+	requiredSeen := map[string]bool{}
+	for _, name := range names {
+		key := normalize(name)
+		n := matches[key]
+		if requiredSeen[key] && n == 1 {
+			n = 0 // The one declaration is already matched to a required case.
+		}
+		requiredSeen[key] = true
+		if n != 1 {
+			problems = append(problems, fmt.Sprintf("Explicit acceptance scenario boundary: %q needs its own declaration in acceptance.feature (found %d exact matches).", name, n))
+		}
+	}
+	return problems
+}
+
+func boundaryProblemsAt(root, slug, request string) ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(root, project.FeaturePath(slug)))
+	if os.IsNotExist(err) {
+		return nil, nil // Readiness reports a missing feature.
+	}
+	if err != nil {
+		return nil, err
+	}
+	return explicitBoundaryProblems(request, string(b)), nil
 }

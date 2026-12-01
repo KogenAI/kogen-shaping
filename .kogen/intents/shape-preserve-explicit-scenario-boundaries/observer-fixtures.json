@@ -1,0 +1,25 @@
+{
+  "good": {
+    "card": {"exit": 5, "error": ""}, "cardMarker": "absent", "draftIsGrouped": false, "finalSplit": true,
+    "groupFeedback": [
+      "Explicit acceptance scenario count: request requires at least 4 independent declarations; acceptance.feature declares 3.",
+      "Explicit acceptance scenario boundary: \"Exact link and evidence\" needs its own declaration in acceptance.feature (found 0 exact matches).",
+      "Explicit acceptance scenario boundary: \"Product isolation\" needs its own declaration in acceptance.feature (found 0 exact matches)."
+    ],
+    "hash": {"exit": 0, "error": ""}, "hashMarker": "exact hash", "offeredHash": true,
+    "labels": ["Release handoff (passes now)", "Accepted version (passes now)", "Exact link and evidence (passes now)", "Product isolation (fails now)"],
+    "refusals": [{"attempt": 2, "problems": [
+      "Explicit acceptance scenario count: request requires at least 4 independent declarations; acceptance.feature declares 3.",
+      "Explicit acceptance scenario boundary: \"Exact link and evidence\" needs its own declaration in acceptance.feature (found 0 exact matches).",
+      "Explicit acceptance scenario boundary: \"Product isolation\" needs its own declaration in acceptance.feature (found 0 exact matches)."
+    ]}],
+    "reviewReuses": 1, "sawRed": true, "shape": {"exit": 0, "error": ""}, "shapePass": true, "sourceReceipt": true
+  },
+  "bad": {
+    "card": {"exit": 5, "error": ""}, "cardMarker": "absent", "draftIsGrouped": false, "finalSplit": true,
+    "groupFeedback": null,
+    "hash": {"exit": 0, "error": ""}, "hashMarker": "exact hash", "offeredHash": true,
+    "labels": ["Release handoff (passes now)", "Accepted version (passes now)", "Exact link and evidence (passes now)", "Product isolation (fails now)"],
+    "refusals": [], "reviewReuses": 1, "sawRed": true, "shape": {"exit": 0, "error": ""}, "shapePass": true, "sourceReceipt": true
+  }
+}

@@ -2309,6 +2309,15 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	if err := sh.fixAttempt(ctx, files); err != nil {
 		return "", outcome{}, err
 	}
+	problems, err := boundaryProblemsAt(sh.root, sh.slug, sh.request)
+	if err != nil {
+		return "", outcome{}, err
+	}
+	if len(problems) > 0 {
+		sh.contractLines = problems
+		sh.refused(contractGate, problems)
+		return "invalid submission:\n" + strings.Join(problems, "\n"), outcome{kind: outInvalid, problems: problems}, nil
+	}
 	hash, err := sh.packageHash()
 	if err != nil {
 		return "", outcome{}, err
