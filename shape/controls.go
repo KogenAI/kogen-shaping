@@ -1327,6 +1327,36 @@ func (sh *shaping) withControlsProblems(confirmed contractConfirmed) (contractCo
 	return confirmed, nil
 }
 
+// controlsRunCap returns the existing refusal when the executable set exceeds the cap.
+func controlsRunCap(cf *controlsFile) []string {
+	n := 1 + len(cf.wrong)
+	if n > controlsMaxRuns {
+		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.", n, len(cf.wrong), controlsMaxRuns, controlsMaxRuns-1)}
+	}
+	return nil
+}
+
+// submissionControlsRunCap only admits a count from a manifest valid against the submitted package.
+func (sh *shaping) submissionControlsRunCap() []string {
+	intent, err := project.ReadIntent(sh.root, sh.slug, nil)
+	if err != nil {
+		return nil
+	}
+	feature, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))
+	if err != nil {
+		return nil
+	}
+	scenarios, err := project.ParseGherkin(string(feature))
+	if err != nil {
+		return nil
+	}
+	cf, problems, err := sh.controlsFile(intent, scenarios, strings.Split(string(feature), "\n"))
+	if err != nil || len(problems) > 0 || cf == nil || cf.deferred != "" {
+		return nil
+	}
+	return controlsRunCap(cf)
+}
+
 // controlsCheck is controlsLines with the time cap and the planned runs it applied.
 func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, scenarios []project.Scenario, feature, stepFiles []string, props []controlsProp, base time.Duration, started *int) ([]string, []controlsEvidence, controlsPlan, error) {
 	var plan controlsPlan
@@ -1362,11 +1392,10 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	if len(lines) > 0 {
 		return lines, []controlsEvidence{}, plan, nil
 	}
-	n := 1 + len(cf.wrong)
-	if n > controlsMaxRuns {
-		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.",
-			n, len(cf.wrong), controlsMaxRuns, controlsMaxRuns-1)}, []controlsEvidence{}, plan, nil
+	if lines := controlsRunCap(cf); len(lines) > 0 {
+		return lines, []controlsEvidence{}, plan, nil
 	}
+	n := 1 + len(cf.wrong)
 	timeCap := controlsCapFor(base, n)
 	seconds := int(timeCap / time.Second)
 	plan = controlsPlan{seconds: seconds, runs: n}

@@ -1,0 +1,44 @@
+{
+  "correct": {
+    "files": {
+      "shape/shape.go": {
+        "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2331,6 +2331,16 @@\n \tif err != nil {\n \t\treturn \"\", outcome{}, err\n \t}\n+\tif problem := sh.submissionRunCapProblem(); problem != \"\" {\n+\t\tlines := []string{problem}\n+\t\tsh.ev.Record(map[string]any{\"event\": \"wrong_implementation_check\", \"package\": hash, \"result\": \"refused\",\n+\t\t\t\"runs\": 0, \"seconds\": 0, \"problems\": lines, \"controls\": []controlsEvidence{}})\n+\t\tconfirmed := contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(1, sh.slug, int(controlsTimeCap/time.Second))}\n+\t\tsh.ready = nil\n+\t\tsh.contractLines = lines\n+\t\tsh.refused(contractGate, lines)\n+\t\treturn contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil\n+\t}\n \tcheap, err := sh.cheapGates(ctx, files, hash)\n \tif err != nil || cheap.done {\n \t\treturn cheap.text, cheap.out, err\n"
+      },
+      "shape/controls.go": {
+        "patch": "--- a/shape/controls.go\n+++ b/shape/controls.go\n@@ -1327,6 +1327,34 @@\n \treturn confirmed, nil\n }\n \n+// controlsRunCapProblem returns the existing count refusal, or empty for an in-cap set.\n+func controlsRunCapProblem(wrong int) string {\n+\tn := 1 + wrong\n+\tif n <= controlsMaxRuns {\n+\t\treturn \"\"\n+\t}\n+\treturn fmt.Sprintf(\"- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.\",\n+\t\tn, wrong, controlsMaxRuns, controlsMaxRuns-1)\n+}\n+\n+// submissionRunCapProblem only produces an early refusal for a validated, nondeferred manifest.\n+// Other manifest findings still belong to the normal review route.\n+func (sh *shaping) submissionRunCapProblem() string {\n+\tintent, scenarios, err := project.CheckIntent(sh.root, sh.slug, nil)\n+\tif err != nil {\n+\t\treturn \"\"\n+\t}\n+\tfeature, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))\n+\tif err != nil {\n+\t\treturn \"\"\n+\t}\n+\tcf, problems, err := sh.controlsFile(intent, scenarios, strings.Split(string(feature), \"\\n\"))\n+\tif err != nil || len(problems) > 0 || cf.deferred != \"\" {\n+\t\treturn \"\"\n+\t}\n+\treturn controlsRunCapProblem(len(cf.wrong))\n+}\n+\n // controlsCheck is controlsLines with the time cap and the planned runs it applied.\n func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, scenarios []project.Scenario, feature, stepFiles []string, props []controlsProp, base time.Duration, started *int) ([]string, []controlsEvidence, controlsPlan, error) {\n \tvar plan controlsPlan\n@@ -1362,11 +1390,10 @@\n \tif len(lines) > 0 {\n \t\treturn lines, []controlsEvidence{}, plan, nil\n \t}\n+\tif problem := controlsRunCapProblem(len(cf.wrong)); problem != \"\" {\n+\t\treturn []string{problem}, []controlsEvidence{}, plan, nil\n+\t}\n \tn := 1 + len(cf.wrong)\n-\tif n > controlsMaxRuns {\n-\t\treturn []string{fmt.Sprintf(\"- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.\",\n-\t\t\tn, len(cf.wrong), controlsMaxRuns, controlsMaxRuns-1)}, []controlsEvidence{}, plan, nil\n-\t}\n \ttimeCap := controlsCapFor(base, n)\n \tseconds := int(timeCap / time.Second)\n \tplan = controlsPlan{seconds: seconds, runs: n}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "Refuse only after readiness and contract review",
+      "scenario": "Nine planned runs are refused without launching readiness or contract review",
+      "step": "Then shape-report-control-count-before-readiness: the submission observations are:",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2331,16 +2331,6 @@\n \tif err != nil {\n \t\treturn \"\", outcome{}, err\n \t}\n-\tif problem := sh.submissionRunCapProblem(); problem != \"\" {\n-\t\tlines := []string{problem}\n-\t\tsh.ev.Record(map[string]any{\"event\": \"wrong_implementation_check\", \"package\": hash, \"result\": \"refused\",\n-\t\t\t\"runs\": 0, \"seconds\": 0, \"problems\": lines, \"controls\": []controlsEvidence{}})\n-\t\tconfirmed := contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(1, sh.slug, int(controlsTimeCap/time.Second))}\n-\t\tsh.ready = nil\n-\t\tsh.contractLines = lines\n-\t\tsh.refused(contractGate, lines)\n-\t\treturn contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil\n-\t}\n \tcheap, err := sh.cheapGates(ctx, files, hash)\n \tif err != nil || cheap.done {\n \t\treturn cheap.text, cheap.out, err\n"
+        }
+      }
+    },
+    {
+      "name": "Refuse at the inclusive cap",
+      "scenario": "Eight planned runs still follow normal readiness",
+      "step": "Then shape-report-control-count-before-readiness: the submission observations are:",
+      "files": {
+        "shape/controls.go": {
+          "patch": "--- a/shape/controls.go\n+++ b/shape/controls.go\n@@ -1330,7 +1330,7 @@\n // controlsRunCapProblem returns the existing count refusal, or empty for an in-cap set.\n func controlsRunCapProblem(wrong int) string {\n \tn := 1 + wrong\n-\tif n <= controlsMaxRuns {\n+\tif n < controlsMaxRuns {\n \t\treturn \"\"\n \t}\n \treturn fmt.Sprintf(\"- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.\",\n"
+        }
+      }
+    },
+    {
+      "name": "Count entries without validating the manifest",
+      "scenario": "An invalid manifest does not qualify for early count refusal",
+      "step": "Then shape-report-control-count-before-readiness: the submission observations are:",
+      "files": {
+        "shape/controls.go": {
+          "patch": "--- a/shape/controls.go\n+++ b/shape/controls.go\n@@ -1340,19 +1340,15 @@\n // submissionRunCapProblem only produces an early refusal for a validated, nondeferred manifest.\n // Other manifest findings still belong to the normal review route.\n func (sh *shaping) submissionRunCapProblem() string {\n-\tintent, scenarios, err := project.CheckIntent(sh.root, sh.slug, nil)\n+\tb, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), \"controls.json\"))\n \tif err != nil {\n \t\treturn \"\"\n \t}\n-\tfeature, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))\n-\tif err != nil {\n+\tvar top struct{ Wrong []json.RawMessage }\n+\tif json.Unmarshal(b, &top) != nil {\n \t\treturn \"\"\n \t}\n-\tcf, problems, err := sh.controlsFile(intent, scenarios, strings.Split(string(feature), \"\\n\"))\n-\tif err != nil || len(problems) > 0 || cf.deferred != \"\" {\n-\t\treturn \"\"\n-\t}\n-\treturn controlsRunCapProblem(len(cf.wrong))\n+\treturn controlsRunCapProblem(len(top.Wrong))\n }\n \n // controlsCheck is controlsLines with the time cap and the planned runs it applied.\n"
+        }
+      }
+    }
+  ]
+}

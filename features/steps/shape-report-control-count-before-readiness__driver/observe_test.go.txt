@@ -1,0 +1,81 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+)
+
+// Observe a real Shape submission to the same local Cucumber runner as the run-cap tests.
+func TestControlCountSubmissionObservation(t *testing.T) {
+	count, err := strconv.Atoi(os.Getenv("SHAPE_CAP_WRONG"))
+	if err != nil || count < 4 {
+		t.Fatalf("SHAPE_CAP_WRONG: %d, %v", count, err)
+	}
+	const exact = "Then is-even: add of 2 and 3 is 5"
+	wrong := controlsManyWrongs(exact, count-3, 3)
+	if os.Getenv("SHAPE_CAP_VALIDITY") == "invalid" {
+		wrong[0].Step = "Then is-even: no such step"
+	}
+	f, _ := controlsReal(t, controlsCandidate{
+		feature: controlsCalcFeature(exact), steps: controlsExactDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: wrong,
+	})
+	// RunnerCheck invokes the same command on a separate empty feature before Shape
+	// receives the submission. Count only launches on candidate features.
+	script := f.read("accept.sh")
+	f.write("accept.sh", strings.Replace(script, "echo run >>", `if [ "${KOGEN_ACCEPTANCE_FEATURES##*/}" != check.feature ]; then
+  echo run >>`, 1))
+	f.write("accept.sh", strings.Replace(f.read("accept.sh"), "\nNODE_PATH=", "\nfi\nNODE_PATH=", 1))
+	f.git("add", "accept.sh")
+	f.git("commit", "--amend", "--no-edit")
+
+	manifestPath := project.IntentDir(shpSlug) + "/controls.json"
+	var manifest struct{ Wrong []json.RawMessage }
+	if err := json.Unmarshal([]byte(f.read(manifestPath)), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	files := []any{}
+	for _, p := range []string{project.IntentMDPath(shpSlug), project.FeaturePath(shpSlug), "features/steps/is-even__steps.js", manifestPath} {
+		files = append(files, map[string]any{"path": p, "content": f.read(p)})
+		if err := os.Remove(filepath.Join(f.Root, p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.Prov.seq = []shpStep{shpSubmit("submit-controls", map[string]any{"files": files})}
+	property := func(name, request, scenario string) any {
+		return map[string]any{"property": name, "request": request, "kind": "kept", "observable": true,
+			"scenarios": []any{scenario}, "decision": "", "issues": []any{}}
+	}
+	f.Prov.contract = []shpStep{shpAnswer(shpCall("review-controls", SubmitContractReviewTool, map[string]any{
+		"findings": []any{}, "environment": []any{},
+		"properties": []any{property("add keeps working", "add", "Add keeps working"), property("sub keeps working", "sub", "Sub keeps working")},
+	}))}
+
+	status, _ := f.shape("Keep add and sub answering as they do now.")
+	problems := []any{}
+	for _, e := range shpNamed(f.events(), "submission_refused") {
+		problems = append(problems, e["problems"].([]any)...)
+	}
+	controlRuns := strings.Count(f.Stderr.String(), "kogen: wrong-implementation check: run ")
+	observation := map[string]any{
+		"wrong_in_manifest":  len(manifest.Wrong),
+		"problems":           problems,
+		"readiness_launched": f.runs() > controlRuns,
+		"contract_requested": len(f.Prov.contractRequests()) > 0,
+		"control_runs":       controlRuns,
+		"published":          status == 0 && f.exists(project.IntentMDPath(shpSlug)),
+	}
+	out, err := json.Marshal(observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SHAPE_CAP_OUT"), out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

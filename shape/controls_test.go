@@ -505,6 +505,35 @@ func mustScenarios(t *testing.T, feature string) []project.Scenario {
 func TestWrongImplementationCaps(t *testing.T) {
 	exact := "Then is-even: add of 2 and 3 is 5"
 	candidate := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef, correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsWrongs(exact, controlsCalc("sub"))}
+	t.Run("Shape refuses a valid over-cap submission before readiness and contract review", func(t *testing.T) {
+		many := candidate
+		many.wrong = nil
+		for i := 0; i < 8; i++ {
+			many.wrong = append(many.wrong, controlsWrong{fmt.Sprintf("w%d", i), "Add keeps working", exact, map[string]string{"calc.js": controlsCalc("sub")}})
+		}
+		f, _ := controlsReal(t, many)
+		script := f.read("accept.sh")
+		f.write("accept.sh", strings.Replace(script, "echo run >>", `if [ "${KOGEN_ACCEPTANCE_FEATURES##*/}" != check.feature ]; then
+  echo run >>`, 1))
+		f.write("accept.sh", strings.Replace(f.read("accept.sh"), "\nNODE_PATH=", "\nfi\nNODE_PATH=", 1))
+		f.git("add", "accept.sh")
+		f.git("commit", "--amend", "--no-edit")
+		manifest := project.IntentDir(shpSlug) + "/controls.json"
+		files := []any{}
+		for _, p := range []string{project.IntentMDPath(shpSlug), project.FeaturePath(shpSlug), "features/steps/is-even__steps.js", manifest} {
+			files = append(files, map[string]any{"path": p, "content": f.read(p)})
+			if err := os.Remove(filepath.Join(f.Root, p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.Prov.seq = []shpStep{shpSubmit("submit-controls", map[string]any{"files": files})}
+		status, _ := f.shape("Keep add and sub answering as they do now.")
+		want := "- run cap: this candidate needs 9 runs (the correct implementation and 8 wrong ones), above the cap of 8 runs per candidate; nothing was run. Supply at most 7 wrong implementations."
+		events := shpNamed(f.events(), "submission_refused")
+		if len(events) != 1 || !slices.Equal(events[0]["problems"].([]any), []any{want}) || f.runs() != 0 || len(f.Prov.contractRequests()) != 0 || status == 0 {
+			t.Fatalf("status %d, refusals %v, runs %d, contract requests %d", status, events, f.runs(), len(f.Prov.contractRequests()))
+		}
+	})
 	t.Run("the time cap ends the check before the run it would start past the cap", func(t *testing.T) {
 		f, sh := controlsReal(t, candidate)
 		controlsFakeClock(t, f, sh, 400)
