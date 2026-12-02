@@ -1,0 +1,82 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+)
+
+// TestShapeReadinessHistoryObservation captures product output, not a verdict.
+func TestShapeReadinessHistoryObservation(t *testing.T) {
+	f := newShpFx(t)
+	f.useExternalShape()
+	dir := ".kogen/local/shaping/is-even"
+	snapshot := func() map[string]string {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(f.Root, dir, "observations-*.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make(map[string]string)
+		for _, file := range files {
+			p := dir + "/" + filepath.Base(file)
+			out[p] = f.read(p)
+		}
+		return out
+	}
+	native := func() int { return len(f.Prov.allRequests()) }
+	corrected := strings.Replace(ccCorrectedFeature, "Even numbers", "Even integers", 1)
+	f.setFeatureReport("corrected-report", corrected, "FAILED", 1)
+	correction := map[string]any{"files": []any{map[string]any{"path": ccFeaturePath, "content": corrected}}}
+	var before map[string]string
+	var counts []int
+	x := &shapeExec{t: t,
+		rounds: []func(int, string) (executor.RoundResult, error){
+			result(shpFiles()),
+			func(n int, root string) (executor.RoundResult, error) {
+				before = snapshot()
+				counts = append(counts, native())
+				return result(correction)(n, root)
+			},
+			func(n int, root string) (executor.RoundResult, error) {
+				counts = append(counts, native())
+				return result(correction)(n, root)
+			},
+		},
+		contract: []func(int, string) (executor.RoundResult, error){
+			result(map[string]any{"findings": []any{ccContradiction()}, "environment": []any{}}),
+			result(map[string]any{"verdicts": []any{ccVerdict(1, "confirmed", "four is even")}}),
+			result(map[string]any{"findings": []any{}, "environment": []any{}}),
+		},
+	}
+	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+	var feedback, briefs []string
+	for _, in := range x.inputs {
+		feedback = append(feedback, in.Feedback)
+	}
+	for _, start := range x.contractStarts {
+		briefs = append(briefs, start.Brief.Stable)
+	}
+	data := map[string]any{
+		"root": f.Root, "exit": exit, "before": before, "after": snapshot(), "sessions": len(x.starts),
+		"native": append(counts, native()), "runs": f.runs(), "feedback": feedback, "briefs": briefs,
+		"refusals": ccRefused(f), "reviews": ccReviews(f), "reused": shpNamed(f.events(), "readiness_review_reused"),
+	}
+	if err != nil || exit != 0 {
+		data["shapeError"] = strings.TrimSpace(f.Stderr.String())
+	} else {
+		data["published"] = f.read(ccFeaturePath)
+		data["readiness"] = json.RawMessage(f.read(".kogen/local/readiness/is-even.json"))
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SHAPE_HISTORY_OBSERVATION"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

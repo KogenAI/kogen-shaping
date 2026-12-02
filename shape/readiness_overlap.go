@@ -273,18 +273,42 @@ func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readi
 		return certification{}, err
 	}
 	c := certification{ready: ready}
-	reference := filepath.Join(sh.root, ".kogen/local/shaping", sh.slug, fmt.Sprintf("observations-%d.txt", sh.requests))
-	c.path = fmt.Sprintf(".kogen/local/shaping/%s/observations-%d.txt", sh.slug, sh.requests)
-	observations := verify.Observations(sh.slug, ready, reference)
-	if err := os.WriteFile(reference, []byte(observations), 0o666); err != nil {
+	path, observations, err := sh.writeObservation(ready, "")
+	c.path = path
+	if err != nil {
 		return c, err
 	}
 	c.fresh = true
 	if ready.Failures() {
 		c.observations = observations
-		c.text, c.out = verify.Acknowledgment(sh.slug, ready, reference), outcome{kind: outObservations}
+		c.text, c.out = verify.Acknowledgment(sh.slug, ready, filepath.Join(sh.root, c.path)), outcome{kind: outObservations}
 		return c, nil
 	}
 	c.text, c.out = "accepted: the Intent is ready", outcome{kind: outReady}
 	return c, nil
+}
+
+// writeObservation retains a fresh observation under this evidence run and write identity.
+func (sh *shaping) writeObservation(ready *verify.Ready, suffix string) (string, string, error) {
+	for {
+		sh.ev.mu.Lock()
+		sh.ev.observationID++
+		id := sh.ev.observationID
+		sh.ev.mu.Unlock()
+		path := fmt.Sprintf(".kogen/local/shaping/%s/observations-%d-%d-%d.txt", sh.slug, sh.ev.eventOffset, sh.submissions, id)
+		reference := filepath.Join(sh.root, path)
+		f, err := os.OpenFile(reference, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		observations := verify.Observations(sh.slug, ready, reference)
+		_, err = f.WriteString(observations + suffix)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		return path, observations, err
+	}
 }

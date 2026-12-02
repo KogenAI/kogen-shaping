@@ -1,0 +1,101 @@
+{
+  "after": {
+    ".kogen/local/shaping/is-even/observations-0-1-1.txt": "Readiness observations\nChecked baseline: 14c725350c5086946e6ae9ba14cab8068da440506dd73c32bbdfbbc452ec730f\nHEAD: d943cfbcdab7fcf7e481c51673b08809a589656b\nAcceptance exit: 1\nEvidence: /shape-fixture/.kogen/local/shaping/is-even/observations-0-1-1.txt\nScenario: Even numbers (acceptance.feature line 2)\nFailure phase: assertion\nacceptance.feature line 4: Then is-even: it is even\nassertion failed in scenario Even numbers\n\nScenario: Odd numbers (acceptance.feature line 5)\nFailure phase: assertion\nacceptance.feature line 7: Then is-even: it is not even\nassertion failed in scenario Odd numbers",
+    ".kogen/local/shaping/is-even/observations-0-2-2.txt": "Readiness observations\nChecked baseline: b5764eca0ba0b0dc7519c2d37d5bedd88bf936f3b6fae67e801507811fb59d87\nHEAD: d943cfbcdab7fcf7e481c51673b08809a589656b\nAcceptance exit: 1\nEvidence: /shape-fixture/.kogen/local/shaping/is-even/observations-0-2-2.txt\nScenario: Even integers (acceptance.feature line 2)\nFailure phase: assertion\nacceptance.feature line 4: Then is-even: it is even\nassertion failed in scenario Even integers\n\nScenario: Odd numbers (acceptance.feature line 5)\nFailure phase: assertion\nacceptance.feature line 7: Then is-even: it is not even\nassertion failed in scenario Odd numbers"
+  },
+  "before": {
+    ".kogen/local/shaping/is-even/observations-0-1-1.txt": "Readiness observations\nChecked baseline: 14c725350c5086946e6ae9ba14cab8068da440506dd73c32bbdfbbc452ec730f\nHEAD: d943cfbcdab7fcf7e481c51673b08809a589656b\nAcceptance exit: 1\nEvidence: /shape-fixture/.kogen/local/shaping/is-even/observations-0-1-1.txt\nScenario: Even numbers (acceptance.feature line 2)\nFailure phase: assertion\nacceptance.feature line 4: Then is-even: it is even\nassertion failed in scenario Even numbers\n\nScenario: Odd numbers (acceptance.feature line 5)\nFailure phase: assertion\nacceptance.feature line 7: Then is-even: it is not even\nassertion failed in scenario Odd numbers"
+  },
+  "briefs": [
+    "Readiness observations\nChecked baseline: 14c725350c5086946e6ae9ba14cab8068da440506dd73c32bbdfbbc452ec730f\nHEAD: d943cfbcdab7fcf7e481c51673b08809a589656b\nAcceptance exit: 1\nEvidence: /shape-fixture/.kogen/local/shaping/is-even/observations-0-1-1.txt\nScenario: Even numbers (acceptance.feature line 2)\nFailure phase: assertion\nacceptance.feature line 4: Then is-even: it is even\nassertion failed in scenario Even numbers\n\nScenario: Odd numbers (acceptance.feature line 5)\nFailure phase: assertion\nacceptance.feature line 7: Then is-even: it is not even\nassertion failed in scenario Odd numbers",
+    "",
+    "Readiness observations\nChecked baseline: b5764eca0ba0b0dc7519c2d37d5bedd88bf936f3b6fae67e801507811fb59d87\nHEAD: d943cfbcdab7fcf7e481c51673b08809a589656b\nAcceptance exit: 1\nEvidence: /shape-fixture/.kogen/local/shaping/is-even/observations-0-2-2.txt\nScenario: Even integers (acceptance.feature line 2)\nFailure phase: assertion\nacceptance.feature line 4: Then is-even: it is even\nassertion failed in scenario Even integers\n\nScenario: Odd numbers (acceptance.feature line 5)\nFailure phase: assertion\nacceptance.feature line 7: Then is-even: it is not even\nassertion failed in scenario Odd numbers"
+  ],
+  "exit": 0,
+  "feedback": [
+    "",
+    "Time: 0 min elapsed, 14 min 59 s remaining of the 15-minute shaping budget.\n\nContract check: 1 acceptance expectation(s) contradict the Intent or code it keeps unchanged, so no correct implementation can pass them; nothing was published. Correct each expectation, or the Intent where the Intent is what is wrong, so that a correct implementation passes; do not delete or weaken a scenario to pass this check. Resubmitting this candidate unchanged is refused again.\n- Even numbers | expectation: .kogen/intents/is-even/acceptance.feature: Given is-even: the number 4 | contract: .kogen/intents/is-even/intent.md: calc.is_even(n) returns True for even integers. | why: four is even, so the scenario cannot fail for a correct implementation | confirmed: four is even\n- fix for Even numbers: in .kogen/intents/is-even/acceptance.feature change the expectation \"Given is-even: the number 4\" to follow the contract in .kogen/intents/is-even/intent.md: \"calc.is_even(n) returns True for even integers.\"\n\nCumulative proposal manifest: {\"originals\":[{\"path\":\".kogen/intents/is-even/acceptance.feature\",\"sha256\":null,\"source\":\"original absence\"},{\"path\":\".kogen/intents/is-even/intent.md\",\"sha256\":null,\"source\":\"original absence\"},{\"path\":\"features/steps/is-even__steps.js\",\"sha256\":null,\"source\":\"original absence\"}],\"proposed\":[{\"path\":\".kogen/intents/is-even/acceptance.feature\",\"revision\":{\"head\":\"d943cfbcdab7fcf7e481c51673b08809a589656b\",\"tree\":\"6cff525cba32bc3e83e3439b1023815a49793b37\"},\"sha256\":\"d71c228cccf3aa0d8cd58bc9d15ceab92df55f8a00859a2b4e388b50e08f2851\",\"source\":\"/shape-fixture/.kogen/local/shaping/is-even/proposed/.kogen/intents/is-even/acceptance.feature\"},{\"path\":\".kogen/intents/is-even/intent.md\",\"revision\":{\"head\":\"d943cfbcdab7fcf7e481c51673b08809a589656b\",\"tree\":\"6cff525cba32bc3e83e3439b1023815a49793b37\"},\"sha256\":\"40d43b16747c794d574da08c7f41498b9fbbd27d5e0e23e59fb9d425e690a2cf\",\"source\":\"/shape-fixture/.kogen/local/shaping/is-even/proposed/.kogen/intents/is-even/intent.md\"},{\"path\":\"features/steps/is-even__steps.js\",\"revision\":{\"head\":\"d943cfbcdab7fcf7e481c51673b08809a589656b\",\"tree\":\"6cff525cba32bc3e83e3439b1023815a49793b37\"},\"sha256\":\"cd4cdb614302dbc114fc33b8e3168d66fae86ca3ae2ef9f678f6d1eb05a3b684\",\"source\":\"/shape-fixture/.kogen/local/shaping/is-even/proposed/features/steps/is-even__steps.js\"}]}",
+    "Readiness observations\nChecked baseline: b5764eca0ba0b0dc7519c2d37d5bedd88bf936f3b6fae67e801507811fb59d87\nHEAD: d943cfbcdab7fcf7e481c51673b08809a589656b\nAcceptance exit: 1\nEvidence: /shape-fixture/.kogen/local/shaping/is-even/observations-0-2-2.txt\nScenario: Even integers (acceptance.feature line 2)\nFailure phase: assertion\nacceptance.feature line 4: Then is-even: it is even\nassertion failed in scenario Even integers\n\nScenario: Odd numbers (acceptance.feature line 5)\nFailure phase: assertion\nacceptance.feature line 7: Then is-even: it is not even\nassertion failed in scenario Odd numbers"
+  ],
+  "native": [
+    0,
+    0,
+    0
+  ],
+  "published": "  Scenario: Even integers\n  Scenario: Odd numbers\n",
+  "readiness": {
+    "scenarios": [
+      {
+        "name": "Even integers"
+      },
+      {
+        "name": "Odd numbers"
+      }
+    ],
+    "sha256": "b5764eca0ba0b0dc7519c2d37d5bedd88bf936f3b6fae67e801507811fb59d87"
+  },
+  "refusals": [
+    {
+      "attempt": 1,
+      "consecutive": 1,
+      "event": "submission_refused",
+      "gate": "contract_review",
+      "path": ".kogen/local/shaping/is-even/observations-0-1-1.txt",
+      "problems": [
+        "- Even numbers | expectation: .kogen/intents/is-even/acceptance.feature: Given is-even: the number 4 | contract: .kogen/intents/is-even/intent.md: calc.is_even(n) returns True for even integers. | why: four is even, so the scenario cannot fail for a correct implementation | confirmed: four is even",
+        "- fix for Even numbers: in .kogen/intents/is-even/acceptance.feature change the expectation \"Given is-even: the number 4\" to follow the contract in .kogen/intents/is-even/intent.md: \"calc.is_even(n) returns True for even integers.\""
+      ],
+      "total": 1
+    }
+  ],
+  "reused": [
+    {
+      "event": "readiness_review_reused",
+      "package": "b5764eca0ba0b0dc7519c2d37d5bedd88bf936f3b6fae67e801507811fb59d87",
+      "path": ".kogen/local/shaping/is-even/observations-0-2-2.txt"
+    }
+  ],
+  "reviews": [
+    {
+      "confirmed": 1,
+      "environment": [],
+      "event": "contract_review",
+      "evidenced": 1,
+      "findings": 1,
+      "items": [
+        {
+          "confirmation": "four is even",
+          "contract": {
+            "path": ".kogen/intents/is-even/intent.md",
+            "quote": "calc.is_even(n)  returns True\nfor even integers."
+          },
+          "evidenced": true,
+          "expectation": {
+            "path": ".kogen/intents/is-even/acceptance.feature",
+            "quote": "Given  is-even: the number\t4"
+          },
+          "scenario": "Even numbers",
+          "verdict": "confirmed",
+          "why": "four is even, so the scenario cannot fail for a correct implementation"
+        }
+      ],
+      "package": "14c725350c5086946e6ae9ba14cab8068da440506dd73c32bbdfbbc452ec730f",
+      "path": ".kogen/local/shaping/is-even/observations-0-1-1.txt",
+      "result": "refused"
+    },
+    {
+      "confirmed": 0,
+      "environment": [],
+      "event": "contract_review",
+      "evidenced": 0,
+      "findings": 0,
+      "items": [],
+      "package": "b5764eca0ba0b0dc7519c2d37d5bedd88bf936f3b6fae67e801507811fb59d87",
+      "path": ".kogen/local/shaping/is-even/observations-0-2-2.txt",
+      "result": "clean"
+    }
+  ],
+  "root": "/shape-fixture",
+  "runs": 3,
+  "sessions": 1
+}

@@ -712,7 +712,7 @@ func TestShapeRedReadinessReturnsObservationsAndAcknowledgmentReusesThem(t *test
 	if strings.Contains(feedback, "Unexercised acceptance steps") {
 		t.Fatalf("the last step failed, so no step is unexercised: %s", feedback)
 	}
-	obsPath := filepath.Join(f.Root, ".kogen/local/shaping/is-even/observations-1.txt")
+	obsPath := filepath.Join(f.Root, shpNamed(f.events(), "readiness_review_reused")[0]["path"].(string))
 	shpContains(t, "feedback", feedback, "Evidence: "+obsPath)
 	b, err := os.ReadFile(obsPath)
 	if err != nil || !strings.HasPrefix(string(b), "Readiness observations\nChecked baseline: ") {

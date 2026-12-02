@@ -32,13 +32,14 @@ type Evidence struct {
 	// Now is the clock; nil is time.Now. Tests set it before the first event.
 	Now func() time.Time
 
-	mu          sync.Mutex
-	origin      time.Time
-	timestamp   string
-	intervals   map[string][][2]int64
-	eventOffset int64
-	counts      map[string]int
-	attempt     int
+	mu            sync.Mutex
+	origin        time.Time
+	timestamp     string
+	intervals     map[string][][2]int64
+	eventOffset   int64
+	observationID int
+	counts        map[string]int
+	attempt       int
 
 	account     bool       // Shape's run: Finish ends the record with a shape_time event
 	installMS   int64      // cold managed runtime preparation

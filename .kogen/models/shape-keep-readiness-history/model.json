@@ -1,0 +1,12 @@
+{
+  "None": false,
+  "Path": ".kogen/models/shape-keep-readiness-history/model.qnt",
+  "Invariants": [
+    "OlderBytesRemain",
+    "RefusalStaysBound",
+    "CurrentMatchesGate"
+  ],
+  "Seed": "42",
+  "Samples": "100",
+  "Steps": "12"
+}

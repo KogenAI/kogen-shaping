@@ -1932,7 +1932,11 @@ func (sh *shaping) mergedPackage() string {
 // refused records one submission_refused event with its problem lines bounded. While a
 // submission's independent gates are collected, it only holds the refusal for the combined one.
 func (sh *shaping) refused(gate string, problems []string) {
-	h := heldRefusal{gate: gate, problems: cutProblems(problems)}
+	sh.refusedWithPath(gate, problems, "")
+}
+
+func (sh *shaping) refusedWithPath(gate string, problems []string, path string) {
+	h := heldRefusal{gate: gate, problems: cutProblems(problems), path: path}
 	if sh.batching {
 		sh.batch = append(sh.batch, h)
 		return
@@ -1950,6 +1954,9 @@ func (sh *shaping) recordRefusals(held []heldRefusal) {
 	sh.unresolved = append(sh.unresolved, refusal)
 	sh.lastCounted = &refusal
 	event := map[string]any{"event": "submission_refused", "attempt": sh.submissions, "gate": first.gate, "problems": first.problems}
+	if first.path != "" {
+		event["path"] = first.path
+	}
 	if first.gate != "question_check" {
 		if sh.retry.limit == 0 {
 			sh.retry.limit = submissionRetryLimit
@@ -1970,7 +1977,7 @@ func (sh *shaping) recordRefusals(held []heldRefusal) {
 	}
 	sh.ev.Record(event)
 	for _, h := range held[1:] {
-		sh.refusedAlso(h.gate, h.problems)
+		sh.refusedAlsoWithPath(h.gate, h.problems, h.path)
 	}
 }
 
@@ -2337,10 +2344,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		// Any other result is not acknowledged and leaves the cheap refusals alone. A package the
 		// contract review already refused was ready, so it is not checked again.
 		if !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {
-			ready := sh.ready
+			ready, path := sh.ready, sh.lastObservationsPath
 			cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
 			sh.applyCertification(cert)
-			sh.ready, sh.lastFresh, sh.lastObservations = ready, false, ""
+			sh.ready, sh.lastObservationsPath, sh.lastFresh, sh.lastObservations = ready, path, false, ""
 			if gate, problems, text, ok := readinessRefusal(err); ok {
 				cheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), text: text})
 			}
@@ -2379,10 +2386,11 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			lines := confirmed.all()
 			// The refused candidate supplies no readiness evidence and is never acknowledged.
 			sh.ready = nil
+			confirmed.path = sh.lastObservationsPath
 			sh.contractRefused[hash] = confirmed
 			sh.contractLines = lines
 			sh.referenceRefusal = len(confirmed.reference) > 0
-			sh.refused(contractGate, lines)
+			sh.refusedWithPath(contractGate, lines, confirmed.path)
 			return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil
 		}
 		sh.contractChecked[hash] = true
@@ -2475,7 +2483,11 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 	evidenceHash := ContentHash([]byte(evidence))
 	if review := sh.readinessReview; review != nil && review.ready == sh.ready && len(sh.batch) == 0 && sh.heldRecord == nil &&
 		review.packageHash == hash && review.evidenceHash == evidenceHash && sh.rd.Current(sh.s, sh.slug, sh.ready) {
-		sh.ev.Record(map[string]any{"event": "readiness_review_reused", "package": hash})
+		event := map[string]any{"event": "readiness_review_reused", "package": hash}
+		if sh.lastObservationsPath != "" {
+			event["path"] = sh.lastObservationsPath
+		}
+		sh.ev.Record(event)
 		return cheapResult{text: "accepted: unchanged checked observations acknowledged", out: outcome{kind: outReady}, done: true}, nil
 	}
 	sh.readinessReview = nil

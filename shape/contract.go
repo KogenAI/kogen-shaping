@@ -386,6 +386,7 @@ type contractConfirmed struct {
 	reference []string
 	// invented is true when the contradictions hold an invented_contract refusal of this review.
 	invented bool
+	path     string
 }
 
 func (c contractConfirmed) empty() bool {
@@ -626,7 +627,7 @@ func (sh *shaping) contractRefusal(hash string) (string, outcome, bool) {
 	lines := confirmed.all()
 	sh.contractLines = lines
 	sh.referenceRefusal = len(confirmed.reference) > 0
-	sh.refused(contractGate, lines)
+	sh.refusedWithPath(contractGate, lines, confirmed.path)
 	return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, true
 }
 
@@ -639,6 +640,16 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 
 func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observations string, source contractReviewSource) (contractConfirmed, error) {
 	sh.reviewProps = nil
+	reviewPath := ""
+	if sh.ready != nil && observations != "" {
+		reviewPath = sh.lastObservationsPath
+	}
+	recordReview := func(event map[string]any) {
+		if reviewPath != "" {
+			event["path"] = reviewPath
+		}
+		sh.ev.Record(event)
+	}
 	intentBytes, err := os.ReadFile(filepath.Join(sh.root, project.IntentMDPath(sh.slug)))
 	if err != nil {
 		return contractConfirmed{}, err
@@ -736,7 +747,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	}
 	incomplete := func(reason string, findings, evidenced int, items []contractItem, envItems []contractEnvItem) (contractConfirmed, error) {
 		sh.progress("kogen: contract check incomplete (" + reason + "); the candidate goes on")
-		sh.ev.Record(contractEvent(hash, "incomplete", reason, findings, evidenced, 0, items, envItems))
+		recordReview(contractEvent(hash, "incomplete", reason, findings, evidenced, 0, items, envItems))
 		out := audited
 		out.properties = append(slices.Clone(out.properties), repair.refusals...)
 		return out, nil
@@ -833,18 +844,19 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 			redScenarios = append(redScenarios, map[string]any{"name": sc.name, "line": sc.line})
 		}
 		progressOutcome := outcome
-		repeatEvent := map[string]any{"event": "kept_assertion_repeat", "package": hash, "execution_cap": 2, "outcome": outcome}
+		repeatEvent := map[string]any{"event": "kept_assertion_repeat", "package": hash, "execution_cap": 2, "outcome": outcome, "first_path": sh.lastObservationsPath}
 		if len(redScenarios) > 0 {
 			progressOutcome += " in " + strings.Join(redNames, ", ")
 			repeatEvent["scenarios"] = redScenarios
 		}
-		sh.progress("kogen: kept assertion repeat outcome: " + progressOutcome + " (cap 2 executions)")
-		sh.ev.Record(repeatEvent)
-		reference := filepath.Join(sh.root, sh.lastObservationsPath)
-		sh.lastObservations = verify.Observations(sh.slug, repeat, reference)
-		if err := os.WriteFile(reference, []byte(sh.lastObservations+"\nKept assertion repeat: "+outcome+"; cap 2 executions.\n"), 0o666); err != nil {
+		path, observations, err := sh.writeObservation(repeat, "\nKept assertion repeat: "+outcome+"; cap 2 executions.\n")
+		if err != nil {
 			return contractConfirmed{}, err
 		}
+		sh.lastObservationsPath, sh.lastObservations = path, observations
+		repeatEvent["path"] = path
+		sh.progress("kogen: kept assertion repeat outcome: " + progressOutcome + " (cap 2 executions)")
+		sh.ev.Record(repeatEvent)
 		// A scenario can exercise several properties. Its failure is an observation,
 		// not proof that its kept property failed; confirmation checks that scope.
 		slices.SortFunc(keptProblems, func(a, b propertyProblem) int {
@@ -892,7 +904,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		if !proven.empty() {
 			result = "refused"
 		}
-		sh.ev.Record(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions), items, envItems))
+		recordReview(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions), items, envItems))
 		recordProperties()
 		return proven, nil
 	}
@@ -919,7 +931,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	if !lines.empty() {
 		result = "refused"
 	}
-	sh.ev.Record(contractEvent(hash, result, "", total, sent, confirmed, items, envItems))
+	recordReview(contractEvent(hash, result, "", total, sent, confirmed, items, envItems))
 	recordProperties()
 	return lines, nil
 }

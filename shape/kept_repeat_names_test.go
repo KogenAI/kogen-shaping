@@ -89,6 +89,19 @@ func TestKeptRepeatOutcomeNamesPersistentRedScenarios(t *testing.T) {
 			if len(repeats) != 1 {
 				t.Fatalf("events: %v", repeats)
 			}
+			firstPath, _ := repeats[0]["first_path"].(string)
+			path, _ := repeats[0]["path"].(string)
+			if firstPath != ".kogen/local/repeat-observations.txt" || path == "" || firstPath == path {
+				t.Fatalf("repeat paths: %v", repeats[0])
+			}
+			firstBytes, err := os.ReadFile(filepath.Join(f.Root, firstPath))
+			if err != nil || string(firstBytes) != "first observation\n" {
+				t.Fatalf("first evidence: %q, %v", firstBytes, err)
+			}
+			repeatedBytes, err := os.ReadFile(filepath.Join(f.Root, path))
+			if err != nil || !strings.Contains(string(repeatedBytes), "Kept assertion repeat:") {
+				t.Fatalf("repeat evidence: %q, %v", repeatedBytes, err)
+			}
 			got, has := repeats[0]["scenarios"]
 			if c.scenarios == nil {
 				if has {

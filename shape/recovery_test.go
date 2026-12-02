@@ -26,7 +26,8 @@ func TestShapeRecoveryAfterReadinessFailures(t *testing.T) {
 	got, _ := json.Marshal(events[0])
 	wantJSON, _ := json.Marshal(want)
 	shpEq(t, "event", string(got), string(wantJSON))
-	message := "Recovery before submitting again: submission attempt 1 returned readiness failures for acknowledgment (see .kogen/local/shaping/is-even/observations-1.txt) and nothing was published. " +
+	path := shpNamed(f.events(), "readiness_review_reused")[0]["path"].(string)
+	message := "Recovery before submitting again: submission attempt 1 returned readiness failures for acknowledgment (see " + path + ") and nothing was published. " +
 		"Your accumulated proposals are kept, as the cumulative proposal manifest lists. This inference does not require submit: investigate with read_file, list_files, search_text, probe or documentation, add or correct files with propose_files, then call submit with the repaired package, or acknowledge legitimate missing-feature red as the readiness feedback describes."
 	raws := f.Prov.rawRequests()
 	enc, _ := json.Marshal(message)

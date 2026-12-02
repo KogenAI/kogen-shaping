@@ -312,7 +312,8 @@ func TestShapeForceNoToolBound(t *testing.T) {
 		exit, err := f.shape("Add calc.is_even(n).")
 		e := shpWantError(t, err, "shape", "invalid_output", "the shaper answered without calling any tool 3 consecutive times (no-tool limit); its last submission (attempt 1) returned readiness failures that were not acknowledged", 1)
 		shpEq(t, "exit", exit, 1)
-		shpEq(t, "lines", strings.Join(e.Lines, "|"), "the shaper ended without calling submit|last submission (attempt 1): readiness failures returned for acknowledgment, see .kogen/local/shaping/is-even/observations-1.txt|last tool-free answer: Done here.")
+		path := shpNamed(f.events(), "contract_review")[0]["path"].(string)
+		shpEq(t, "lines", strings.Join(e.Lines, "|"), "the shaper ended without calling submit|last submission (attempt 1): readiness failures returned for acknowledgment, see "+path+"|last tool-free answer: Done here.")
 		shpEq(t, "requests", len(f.Prov.requests()), 4)
 	})
 	// Every tool-free answer is retained, redacted and bounded; an empty one has no text.

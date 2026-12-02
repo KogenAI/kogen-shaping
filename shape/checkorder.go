@@ -137,6 +137,7 @@ func publishModelCheck(ctx context.Context, publish func()) {
 // heldRefusal is one gate's refusal of a submission whose other independent gates still run: the
 // gate, its bounded problem lines and the feedback text the gate gives on its own.
 type heldRefusal struct {
+	path     string
 	gate     string
 	problems []string
 	text     string
@@ -276,10 +277,18 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 // its place among the unresolved refusals, without counting the submission against the retry
 // budget a second time.
 func (sh *shaping) refusedAlso(gate string, problems []string) {
+	sh.refusedAlsoWithPath(gate, problems, "")
+}
+
+func (sh *shaping) refusedAlsoWithPath(gate string, problems []string, path string) {
 	cut := cutProblems(problems)
 	sh.unresolved = append(sh.unresolved, shapeRefusal{attempt: sh.submissions, gate: gate, problems: cut})
-	sh.ev.Record(map[string]any{"event": "submission_refused", "attempt": sh.submissions, "gate": gate, "problems": cut,
-		"consecutive": sh.retry.consecutive, "total": sh.retry.total})
+	event := map[string]any{"event": "submission_refused", "attempt": sh.submissions, "gate": gate, "problems": cut,
+		"consecutive": sh.retry.consecutive, "total": sh.retry.total}
+	if path != "" {
+		event["path"] = path
+	}
+	sh.ev.Record(event)
 }
 
 // applyAssumptionMarks writes the assumption markers the decision check found missing into
