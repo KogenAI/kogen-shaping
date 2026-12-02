@@ -72,7 +72,7 @@ function use(what) {
   return true;
 }
 
-function standIn(label) {
+function standIn(label, origin) {
   const target = function () {};
   const operation = (op, outside, inert) => {
     if (!byAcceptance()) return inert();
@@ -80,8 +80,14 @@ function standIn(label) {
     return outside();
   };
   return new Proxy(target, {
-    get: (t, key, receiver) => operation('get ' + String(key),
-      () => typeof key === 'symbol' ? Reflect.get(t, key, receiver) : standIn(label + '.' + key), () => Reflect.get(t, key, receiver)),
+    get: (t, key, receiver) => {
+      if (origin && state.pickle === null && key === Symbol.toPrimitive &&
+          frames().some(site => !site.getFileName() && site.getFunctionName() === 'parse')) {
+        log({k: 'loadReadParse', ...origin});
+      }
+      return operation('get ' + String(key),
+      () => typeof key === 'symbol' ? Reflect.get(t, key, receiver) : standIn(label + '.' + key), () => Reflect.get(t, key, receiver));
+    },
     set: (t, key, value, receiver) => operation('set ' + String(key), () => Reflect.set(t, key, value, receiver), () => Reflect.set(t, key, value, receiver)),
     has: (t, key) => operation('in ' + String(key), () => Reflect.has(t, key), () => Reflect.has(t, key)),
     deleteProperty: (t, key) => operation('delete ' + String(key), () => Reflect.deleteProperty(t, key), () => Reflect.deleteProperty(t, key)),
@@ -152,7 +158,14 @@ function wrap(owner, name, kind) {
   const label = (owner === fs ? 'fs.' : '') + name;
   const wrapper = function (...args) {
     if (byAcceptance()) {
-      if (kind === 'result') return standIn(label + '()');
+      if (kind === 'result') {
+        let origin;
+        if (owner === fs && name === 'readFileSync' && state.pickle === null) {
+          const site = frames().find(site => isAcceptanceFile(site.getFileName()));
+          if (site) origin = {file: path.relative(cwd, toPath(site.getFileName())), line: site.getLineNumber(), column: site.getColumnNumber()};
+        }
+        return standIn(label + '()', origin);
+      }
       use(label + '()');
     }
     return original.apply(this, args);

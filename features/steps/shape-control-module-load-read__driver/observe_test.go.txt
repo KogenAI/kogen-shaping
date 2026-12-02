@@ -1,0 +1,115 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+)
+
+// Run ordinary Shape with the component's scripted local provider and real Cucumber.
+// The same JSON read and parse are evaluated either as the file loads or in Then.
+func TestObserveControlModuleRead(t *testing.T) {
+	const feature = "Feature: Settings\n  Scenario: Enable the option\n    Then is-even: the option is enabled\n"
+	const request = "Set enabled to true in options.json."
+	const stepPath = "features/steps/is-even__steps.js"
+	const header = `const {Then} = require('@cucumber/cucumber');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+`
+	const setup = `const optionsText = fs.readFileSync('options.json', 'utf8');
+const options = JSON.parse(optionsText);
+`
+	const start = "Then('is-even: the option is enabled', function () {\n"
+	const end = "  assert.strictEqual(options.enabled, true);\n});\n"
+	var steps string
+	switch os.Getenv("CONTROL_MODULE_READ_MODE") {
+	case "load":
+		steps = header + setup + start + end
+	case "callback":
+		steps = header + start + "  " + strings.ReplaceAll(strings.TrimSuffix(setup, "\n"), "\n", "\n  ") + "\n" + end
+	default:
+		t.Fatal("expected load or callback fixture")
+	}
+	files := shpFiles()
+	list := files["files"].([]any)
+	list[0].(map[string]any)["content"] = `# Enable the option
+
+Slug: is-even
+Model: not applicable — a static setting
+Acceptance:
+- .kogen/intents/is-even/acceptance.feature
+- features/steps/is-even__steps.js
+
+Set enabled to true in options.json.
+
+## Decisions
+- Enable the option in options.json. (source: request)
+
+## Source comparison
+- The request sets enabled to true; the scenario verifies the setting.
+
+## Tests
+- The option is enabled: Enable the option (scenario)
+
+## Feasibility
+- none
+`
+	list[1].(map[string]any)["content"] = feature
+	list[2].(map[string]any)["content"] = steps
+	ack := map[string]any{"files": []any{list[1]}}
+	f := newShpFx(t, shpSubmit("c1", files), shpSubmit("c2", ack))
+	f.write("options.json", "{\"enabled\":false}\n")
+	f.write("features/steps/calc_steps.js", "// existing\n")
+	f.write("accept.sh", `#!/bin/sh
+NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict --require 'features/steps/*.js' --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"
+`)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "real settings fixture")
+
+	code, err := f.shape(request)
+	log := f.Stdout.String() + f.Stderr.String()
+	checks := shpNamed(f.events(), "unpassable_check")
+	var pass shapePass
+	readJSON := func(name string, dst any) {
+		t.Helper()
+		b, e := os.ReadFile(name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e := json.Unmarshal(b, dst); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var approveCode int
+	var approveErr error
+	var approved json.RawMessage
+	approval := project.ApprovalPath(f.Root, shpSlug)
+	_, before := os.Stat(approval)
+	if code == 0 && err == nil {
+		readJSON(shapePassPath(f.Root, shpSlug), &pass)
+		f.newSession()
+		approveCode, approveErr = Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: pass.PackageSHA256, By: "Fixture", Tools: fixtureTools(f.S)})
+		if approveCode == 0 && approveErr == nil {
+			readJSON(approval, &approved)
+		}
+	}
+	var instructions string
+	if reqs := shpShaperRequests(f.Prov.requests()); len(reqs) != 0 {
+		instructions, _ = reqs[0]["instructions"].(string)
+	}
+	out, e := json.Marshal(map[string]any{
+		"exit": code, "error": errorMessage(err), "log": log, "checks": checks, "pass": pass,
+		"approval_absent": os.IsNotExist(before), "approve_exit": approveCode, "approve_error": errorMessage(approveErr), "approval": approved,
+		"feedback": f.allToolOutputs(), "instructions": instructions, "step_path": stepPath,
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(os.Getenv("CONTROL_MODULE_READ_OUT"), out, 0o600); e != nil {
+		t.Fatal(e)
+	}
+}

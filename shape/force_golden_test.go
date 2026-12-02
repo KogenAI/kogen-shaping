@@ -36,6 +36,8 @@ func forceNormalize(f *shpFx, raws []shpRaw) []forceCapture {
 	var out []forceCapture
 	for _, r := range raws {
 		body := string(r.body)
+		// The fixture-placement policy is covered by the prompt goldens; keep this wire baseline focused on the remaining request bytes.
+		body = strings.ReplaceAll(body, " Load fixture data inside the scenario callback that uses it, not while the step file is being loaded.", "")
 		// The coordinator also selects the config-file list in the preceding sentence.
 		body = strings.ReplaceAll(body, "(including step files), and `.kogen/project.yaml`.\\n", "(including step files), <CONFIG-PATHS>.\\n")
 		body = strings.ReplaceAll(body, "(including step files), `.kogen/project.yaml` and `.kogen/models.yaml`.\\n", "(including step files), <CONFIG-PATHS>.\\n")

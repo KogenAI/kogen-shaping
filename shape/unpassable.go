@@ -520,6 +520,41 @@ func resolvedPath(p string) string {
 	return p
 }
 
+// loadReadExcerpt uses the control log only when the reported failure is the same
+// native parse failure observed while coercing the read stand-in.
+func loadReadExcerpt(log []byte, output string) string {
+	const failure = "TypeError: Cannot convert object to primitive value"
+	if !strings.Contains(output, failure) || !strings.Contains(output, "at JSON.parse") {
+		return ""
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(log)))
+	for scanner.Scan() {
+		var r struct {
+			K, File      string
+			Line, Column int
+		}
+		if json.Unmarshal(scanner.Bytes(), &r) != nil || r.K != "loadReadParse" || r.File == "" || r.Line <= 0 || r.Column <= 0 {
+			continue
+		}
+		file := strings.Join(strings.Fields(r.File), " ")
+		prefix := failure + " at JSON.parse; load-time stand-in read fs.readFileSync() at "
+		coords := fmt.Sprintf(":%d:%d", r.Line, r.Column)
+		suffix := ""
+		advice := "; move fixture reads into the scenario callback"
+		location := []rune(file)
+		budget := 200 - len([]rune(prefix+coords+suffix))
+		if len(location) > budget {
+			location = append([]rune("…"), location[len(location)-(budget-1):]...)
+		}
+		result := prefix + string(location) + coords + suffix
+		if len([]rune(result+advice)) <= 200 {
+			result += advice
+		}
+		return result
+	}
+	return ""
+}
+
 // ---- the control run ----
 
 // unpassableControl runs the candidate's acceptance once with Kogen's own Node and Cucumber, in a
@@ -588,10 +623,14 @@ func (sh *shaping) unpassableControl(ctx context.Context, ready *verify.Ready) (
 		return nil, fmt.Sprintf("the control run exceeded the %d-second bound", int(bound.Seconds())), nil
 	}
 	text, err := os.ReadFile(report)
-	if err != nil {
-		return nil, "the control run wrote no report (a step file may not load): " + excerpt(res.Output), nil
-	}
 	uses, _ := os.ReadFile(log)
+	if err != nil {
+		detail := loadReadExcerpt(uses, res.Output)
+		if detail == "" {
+			detail = excerpt(res.Output)
+		}
+		return nil, "the control run wrote no report (a step file may not load): " + detail, nil
+	}
 	run, reason := readControl(text, uses, tree)
 	return run, reason, nil
 }

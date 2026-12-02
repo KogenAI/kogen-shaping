@@ -431,6 +431,14 @@ func TestUnpassableControlSkipped(t *testing.T) {
 			t.Fatalf("reason %q, err %v", reason, err)
 		}
 	})
+	t.Run("unused load read and unrelated failure", func(t *testing.T) {
+		header := "fs.readFileSync('fixture.json');\nthrow new Error('unrelated');\n"
+		_, sh, ready, _ := unpassableFixture(t, header, stub, nil)
+		_, reason, err := sh.unpassableControl(context.Background(), ready)
+		if err != nil || !strings.Contains(reason, "unrelated") || strings.Contains(reason, "load-time stand-in read") {
+			t.Fatalf("reason %q, err %v", reason, err)
+		}
+	})
 	t.Run("the bound is exceeded", func(t *testing.T) {
 		// The control run is a fake that reports the stop at the bound; nothing waits for it.
 		_, sh, ready, _ := unpassableFixture(t, "", stub, nil)
@@ -513,4 +521,29 @@ func TestUnpassableGate(t *testing.T) {
 			t.Fatalf("verdicts = %v", verdicts)
 		}
 	})
+}
+
+func TestLoadReadExcerptBoundary(t *testing.T) {
+	const output = "TypeError: Cannot convert object to primitive value\n    at JSON.parse (<anonymous>)"
+	for _, n := range []int{199, 200, 201} {
+		// Adjust the path so the mandatory diagnostic is exactly n code points.
+		base := `{"k":"loadReadParse","file":"%s","line":4,"column":24}`
+		first := loadReadExcerpt([]byte(fmt.Sprintf(base, "x")), output)
+		// A long location has no room for optional advice.
+		mandatory := strings.Split(first, "; move fixture")[0]
+		file := strings.Repeat("界", n-len([]rune(mandatory))+1)
+		got := loadReadExcerpt([]byte(fmt.Sprintf(base, file)), output)
+		if len([]rune(got)) > 200 || strings.ContainsAny(got, "\r\n") || !strings.Contains(got, ":4:24") {
+			t.Fatalf("length %d: %q", n, got)
+		}
+		if n <= 200 && !strings.Contains(got, file+":4:24") {
+			t.Fatalf("lost location at %d: %q", n, got)
+		}
+		if n > 200 && !strings.Contains(got, "…") {
+			t.Fatalf("missing elision: %q", got)
+		}
+	}
+	if got := loadReadExcerpt([]byte(`{"k":"loadReadParse","file":"x.js","line":4,"column":2}`), "other failure"); got != "" {
+		t.Fatalf("unrelated failure: %q", got)
+	}
 }
