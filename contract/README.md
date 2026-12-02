@@ -19,6 +19,9 @@ relies on and the formats it reads. The coordinated Kogen CLI uses this interfac
   optional external executor (`shape.External`). `EvidenceManifest` and `EvidenceManifestSHA256`
   are the optional staged evidence manifest's path and trusted expected SHA-256, given together;
   the coordinated Kogen CLI wires them through `kogen intent shape` in its own step.
+  Component callers may also supply `RequestRevision`, an optional opaque string for the request
+  (including a `Revise` correction). On a question continuation Shape retains the original request
+  and revision, not a revision passed with the answers. Existing callers can omit the field.
 - `cli/response_budget_test.go` runs `TestShapeBudgetRolesShape` and requires four of its subtests to
   pass: "shape sends every request under thirty minutes and records it once", "a stalled shape
   expires unavailable naming thirty minutes, is not retried and records once", "refine sends every
@@ -32,7 +35,8 @@ relies on and the formats it reads. The coordinated Kogen CLI uses this interfac
 | `shape.Shape` has the type `func(context.Context, *sys.Session, shape.ShapeInput) (int, error)` | `api_test.go`: compile-time pin |
 | `shape.Approve` has the type `func(context.Context, *sys.Session, shape.ApproveInput) (int, error)` | `api_test.go`: compile-time pin |
 | `shape.Preflight` has the type `func(context.Context, *sys.Session, shape.PreflightInput) (int, error)` | `api_test.go`: compile-time pin |
-| `shape.ShapeInput`: `Project`, `Slug`, `Revise`, `Request`, `RequestPath`, `InstallRoot`, `EvidenceManifest`, `EvidenceManifestSHA256` (strings), `Tools` (`verify.Tools`), `Client` (`*provider.Client`), `External` (`shape.External`) | `api_test.go`: `inputs` (compile time), `TestInputFieldsKeepTheirMeaning` |
+| `shape.ShapeInput`: `Project`, `Slug`, `Revise`, `Request`, `RequestPath`, `InstallRoot`, `EvidenceManifest`, `EvidenceManifestSHA256`, `RequestRevision` (strings), `Tools` (`verify.Tools`), `Client` (`*provider.Client`), `External` (`shape.External`) | `api_test.go`: `inputs` (compile time), `TestInputFieldsKeepTheirMeaning` |
+| Optional correction revision and correction digest in the native Revise receipt | `api_test.go`: `TestOptionalRequestRevision` |
 | `shape.ApproveInput`: `Project`, `Slug`, `Hash`, `By` (strings), `Tools` (`verify.Tools`) | `api_test.go`: `inputs`, `TestInputFieldsKeepTheirMeaning` |
 | `shape.PreflightInput`: `Project`, `Slug` (strings), `JSON` (bool), `Checkout` (`any`) | `api_test.go`: `inputs`, `TestInputFieldsKeepTheirMeaning` |
 | `shape.External` and `func(project.Role) (executor.Executor, error)` are assignable to each other | `api_test.go`: compile-time pin |
@@ -46,6 +50,31 @@ relies on and the formats it reads. The coordinated Kogen CLI uses this interfac
 | `shape.Approve` on a directory that is not a Git repository: exit 3, `*sys.Error` `environment`/`not_a_git_repo` with `Exit` 3 | `approve_test.go`: `TestApproveExitCodes` |
 | `shape.Preflight` with `JSON` after an approval: exit 0 and one JSON line (`schema_version`, `kind`, the given `checkout`, five passed checks, no blockers, the limitation) | `preflight_test.go`: `TestPreflightJSON` |
 | `shape.Preflight` with `JSON` on a repository without `.kogen/project.yaml`: exit 3, `"data":null` and the `error` of `project.LoadConfig` | `preflight_test.go`: `TestPreflightJSON` |
+
+## Native context input receipt
+
+The local `events.ndjson` gets one `context_inputs` event on first transport dispatch of
+an invocation's main native Shape or Refine request, identified by its conversation cache key.
+No receipt is emitted for a pre-dispatch stop, and retries, later turns and checkers do not add one.
+This records input supplied, not successful inference, later tool reads or model attention.
+
+The closed event has `event`, `kind` (`shape` or `refine`), `invocation_id` and `input_manifest`.
+The manifest has `version` (1), `request` (opaque `revision` or null, effective request `sha256`,
+`disposition`, `reason`), and `entries` (unique by `kind` and `id`, sorted by both). Each entry has
+`kind`, `id`, `revision`, `sha256`, `disposition`, `reason` and `supplied_sha256`. Digests are lowercase
+SHA-256. Document IDs hash `repo:` plus relative path or `evidence:` plus bundle-relative name.
+Repository revisions identify capture HEAD, not committed content. Unknown revisions or digests
+are null. Advisory rule IDs and scalar revisions are retained; rule digests cover rendered JSON
+lines without the delimiter. Summaries use stable IDs for the bounded Refine lists.
+
+Full inputs use `selected/included`. References with a verified digest but no supplied body use
+`skipped/reference_only`; unavailable pinned bodies use `skipped/not_available` with a null digest.
+`truncated/display_limit` summaries hash the full bracketed list, and `supplied_sha256` hashes the
+actual displayed list including the omission marker. `supplied_sha256` is otherwise null.
+
+The [synthetic Shape and Refine receipt fixture](../.kogen/intents/shape-context-inputs-local-receipt/receipt-fixture.json)
+is a producer output example. The local acceptance observer compares fresh events with the captured
+wire requests and that fixture; no CLI flag or export projection is part of this contract.
 
 ## How to run it
 

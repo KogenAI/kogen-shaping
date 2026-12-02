@@ -215,6 +215,16 @@ func (a *evidenceAttachment) contextLine() (string, error) {
 	return "Evidence manifest: " + string(enc), nil
 }
 
+// referenceInputs records the verified references rendered by contextLine, not their bodies.
+func (a *evidenceAttachment) referenceInputs() []inputEntry {
+	entries := make([]inputEntry, 0, len(a.files))
+	for _, file := range a.files {
+		entries = append(entries, inputEntry{Kind: "document", ID: ContentHash([]byte("evidence:" + file.Path)),
+			SHA256: &file.SHA256, Disposition: "skipped", Reason: "reference_only"})
+	}
+	return entries
+}
+
 // event is the run's evidence_attachment record: identity only, never artifact bytes.
 func (a *evidenceAttachment) event(requestSHA, revision, checkout string) map[string]any {
 	files := make([]any, len(a.files))

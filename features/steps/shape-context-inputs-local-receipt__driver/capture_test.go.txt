@@ -1,0 +1,70 @@
+package shape
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func inputReceiptFixtureHash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
+func TestCapturePinnedInputReceipt(t *testing.T) {
+	mode, out := os.Getenv("PINNED_RECEIPT_MODE"), os.Getenv("PINNED_RECEIPT_CAPTURE")
+	var data map[string]any
+	switch mode {
+	case "shape":
+		f := newShpFx(t, shpSubmit("c1", shpFiles()), shpAck("c2"))
+		const base = ".kogen/local/pins/"
+		const name = "fixture-private-pinned.txt"
+		const doc = "fixture-unsent-document-body\n"
+		const request = "Add calc.is_even(n).\n"
+		m := fmt.Sprintf(`{"row":"fixture-row","files":{"%s":"%s"}}`, name, inputReceiptFixtureHash(doc))
+		f.write(base+name, doc)
+		f.write(base+"manifest.json", m)
+		f.newSession()
+		in := ShapeInput{Project: f.Root, Slug: shpSlug, Tools: fixtureTools(f.S), Client: f.Client,
+			Request: request, RequestPath: filepath.Join(f.Aux, "request.md"), EvidenceManifest: base + "manifest.json", EvidenceManifestSHA256: inputReceiptFixtureHash(m)}
+		if v := reflect.ValueOf(&in).Elem().FieldByName("RequestRevision"); v.IsValid() {
+			v.SetString("issue:2")
+		}
+		code, err := Shape(context.Background(), f.S, in)
+		if code != 0 || err != nil {
+			t.Fatalf("Shape: exit %d error %v", code, err)
+		}
+		data = map[string]any{"wire": f.Prov.requests()[0], "events": shpNamed(f.events(), "context_inputs"), "root": f.Root,
+			"request": request, "name": name, "doc": doc, "manifest": m, "readme": f.read("README.md"), "head": f.head()}
+	case "refine":
+		f := newRefFx(t, refOpts{}, refSubmit("c1", refIntentPath, refTitled))
+		f.write(".kogen/project.yaml", f.read(".kogen/project.yaml")+"protect: ['pins/*.txt']\n")
+		names := make([]string, 51)
+		for i := range names {
+			names[i] = fmt.Sprintf("pins/fixture-private-%02d.txt", i)
+			f.write(names[i], "fixture-protected-file-body\n")
+		}
+		f.git("add", "--", "pins", ".kogen/project.yaml")
+		f.git("commit", "-qm", "Set fixture protection")
+		head := f.head()
+		const request = "Clarify only the existing draft; preserve its executable contract."
+		code, err := f.refine(f.hash())
+		if code != 0 || err != nil || f.result()["outcome"] != "ready" {
+			t.Fatalf("Refine: exit %d error %v", code, err)
+		}
+		refNoScratch(t, f)
+		data = map[string]any{"wire": f.Prov.requests()[0], "events": shpNamed(f.evidenceEvents(), "context_inputs"), "root": f.Root,
+			"request": request, "names": names, "path": refIntentPath, "original": shpScopedIntentMD, "readme": f.read("README.md"), "head": head}
+	default:
+		t.Fatalf("unexpected capture mode %q", mode)
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

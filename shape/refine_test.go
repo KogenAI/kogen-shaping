@@ -356,6 +356,37 @@ func refNoScratch(t *testing.T, f *refFx) {
 
 // ---- the happy path and its lines ----
 
+func TestRefineSummaryAtDisplayLimit(t *testing.T) {
+	parallel(t)
+	for _, n := range []int{49, 50, 51} {
+		items := make([]string, n)
+		for i := range items {
+			items[i] = fmt.Sprintf("value-%02d", i)
+		}
+		var entries []inputEntry
+		display := refineSummary(items, func(s string) string { return s }, "", "configured-checks", &entries)
+		full := "[" + strings.Join(items, ", ") + "]"
+		wantDisplay, disposition, reason := full, "selected", "included"
+		if n > 50 {
+			wantDisplay = "[" + strings.Join(items[:50], ", ") + ", ...]"
+			disposition, reason = "truncated", "display_limit"
+		}
+		shpEq(t, "display", display, wantDisplay)
+		shpEq(t, "summary entries", len(entries), 1)
+		e := entries[0]
+		if e.Kind != "summary" || e.ID != "configured-checks" || e.SHA256 == nil || *e.SHA256 != ContentHash([]byte(full)) || e.Disposition != disposition || e.Reason != reason {
+			t.Fatalf("%d items: receipt entry %+v", n, e)
+		}
+		if n > 50 {
+			if e.SuppliedSHA256 == nil || *e.SuppliedSHA256 != ContentHash([]byte(wantDisplay)) {
+				t.Fatal("missing digest of displayed summary with omission marker")
+			}
+		} else if e.SuppliedSHA256 != nil {
+			t.Fatal("full summary must have a null supplied digest")
+		}
+	}
+}
+
 func TestRefineLargeRepositoryUsesNavigationAndKeepsCompleteOwnedAuthority(t *testing.T) {
 	parallel(t)
 	f := newRefFx(t, refOpts{}, refSubmit("c1", refIntentPath, refTitled))
@@ -823,7 +854,12 @@ func TestRefineProviderFailureDiagnosticsReachTheResultWithoutSecrets(t *testing
 	}
 	refEqual(t, "package", f.pkg(), before)
 	refText(t, "approval", f.read(".kogen/local/approvals/is-even.json"), f.approval)
-	shpEq(t, "requests", len(f.Prov.requests()), 1)
+	requests := f.Prov.requests()
+	shpEq(t, "requests", len(requests), 1)
+	receipts := shpNamed(f.evidenceEvents(), "context_inputs")
+	if len(receipts) != 1 || receipts[0]["invocation_id"] != requests[0]["prompt_cache_key"] {
+		t.Fatalf("dispatch receipt must remain even after provider failure: %v", receipts)
+	}
 }
 
 // ---- proposals accumulate ----

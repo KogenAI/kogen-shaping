@@ -44,7 +44,7 @@ func reviseShape(ctx context.Context, s *sys.Session, in ShapeInput, repo *git.R
 		return 0, err
 	}
 	return refineLocked(ctx, s, refineInput{
-		Project: in.Project, Slug: in.Slug, Hash: in.Revise, Request: in.Request, RequestPath: in.RequestPath,
+		Project: in.Project, Slug: in.Slug, Hash: in.Revise, Request: in.Request, RequestPath: in.RequestPath, RequestRevision: in.RequestRevision,
 		Tools: in.Tools, InstallRoot: in.InstallRoot, Client: in.Client, External: in.External, Now: in.Now,
 	}, repo, true)
 }

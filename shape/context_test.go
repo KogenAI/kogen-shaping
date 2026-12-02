@@ -323,6 +323,21 @@ func TestContextBlocksCarryTheContractsAndEarlierRounds(t *testing.T) {
 	stable = blocks[0].(map[string]any)["text"].(string)
 	shpContains(t, "no rounds", stable, "# Request\n\nAdd calc.is_even(n).\n\n\n# The Intent to write\n")
 	shpContains(t, "unset steps folder", stable, "and step files under `(commands.acceptance.steps_dir is unset: you cannot add step files)/`.")
+
+	if err := os.Remove(filepath.Join(f.Root, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	var entries []inputEntry
+	head := f.head()
+	blocks, err = contextBlocks(promptInput{root: f.Root, slug: shpSlug, cfg: &cfg, state: st, head: head, inputs: &entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shpContains(t, "missing README still displays a placeholder", blocks[0].(map[string]any)["text"].(string), "# Project instructions (README.md)\n\n(no README.md)")
+	want := inputEntry{Kind: "document", ID: ContentHash([]byte("repo:README.md")), Revision: &head, Disposition: "skipped", Reason: "not_available"}
+	if len(entries) != 2 || !reflect.DeepEqual(entries[0], want) {
+		t.Fatalf("document entries: %+v, want first %+v", entries, want)
+	}
 }
 
 func TestInspectStringsMatchesElixir(t *testing.T) {

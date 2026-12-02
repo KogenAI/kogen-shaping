@@ -38,11 +38,12 @@ import (
 // ShapeInput is one `kogen intent shape <slug> <file|->`: the request, or the answers to the
 // questions a former run left pending, already read by the caller.
 type ShapeInput struct {
-	Project     string // a directory inside the project's repository; empty: the session's directory
-	Slug        string // valid by the caller (3 to 48 lowercase letters, digits and dashes)
-	Revise      string // optional full SHA-256 of the existing ready package
-	Request     string // the request or the answers: never empty
-	RequestPath string // the absolute path it was read from; empty for standard input
+	Project         string // a directory inside the project's repository; empty: the session's directory
+	Slug            string // valid by the caller (3 to 48 lowercase letters, digits and dashes)
+	Revise          string // optional full SHA-256 of the existing ready package
+	Request         string // the request or the answers: never empty
+	RequestRevision string // optional opaque revision of Request (ignored for answers)
+	RequestPath     string // the absolute path it was read from; empty for standard input
 	// Tools are Kogen's own Node, Quint and Cucumber. When zero they come from InstallRoot.
 	Tools       verify.Tools
 	InstallRoot string
@@ -230,7 +231,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		if sourcePath == "" {
 			sourcePath = "-"
 		}
-		st = &state{Request: request, SourcePath: sourcePath, Rounds: []map[string]any{}, Origin: map[string]any{
+		st = &state{Request: request, RequestRevision: in.RequestRevision, SourcePath: sourcePath, Rounds: []map[string]any{}, Origin: map[string]any{
 			"head": origin.Head, "tree": origin.Tree, "configuration": origin.Configuration,
 		}}
 	} else {
@@ -382,12 +383,14 @@ func runInitialSetup(ctx context.Context, s *sys.Session, rd *verify.Readiness, 
 // shaping started and the rounds of questions with their answers. Rounds are kept as the
 // JSON objects they were saved as, so the receipt records exactly what was asked.
 type state struct {
-	Request    string
-	SourcePath string
-	Origin     map[string]any
-	Rounds     []map[string]any
-	Transcript []any
-	Checkpoint *questionCheckpoint
+	RequestRevision string
+	PinnedInputs    []inputEntry
+	Request         string
+	SourcePath      string
+	Origin          map[string]any
+	Rounds          []map[string]any
+	Transcript      []any
+	Checkpoint      *questionCheckpoint
 }
 
 func (st *state) toMap() map[string]any {
@@ -396,6 +399,12 @@ func (st *state) toMap() map[string]any {
 		rounds[i] = r
 	}
 	m := map[string]any{"request": st.Request, "source_path": st.SourcePath, "origin": st.Origin, "rounds": rounds}
+	if st.RequestRevision != "" {
+		m["request_revision"] = st.RequestRevision
+	}
+	if st.PinnedInputs != nil {
+		m["pinned_inputs"] = st.PinnedInputs
+	}
 	if st.Transcript != nil {
 		m["transcript"] = st.Transcript
 	}
@@ -422,12 +431,14 @@ func readState(dir string) (*state, error) {
 		return nil, err
 	}
 	var doc struct {
-		Request    string              `json:"request"`
-		SourcePath string              `json:"source_path"`
-		Origin     map[string]any      `json:"origin"`
-		Rounds     []map[string]any    `json:"rounds"`
-		Transcript []any               `json:"transcript"`
-		Checkpoint *questionCheckpoint `json:"checkpoint"`
+		RequestRevision string              `json:"request_revision"`
+		PinnedInputs    []inputEntry        `json:"pinned_inputs"`
+		Request         string              `json:"request"`
+		SourcePath      string              `json:"source_path"`
+		Origin          map[string]any      `json:"origin"`
+		Rounds          []map[string]any    `json:"rounds"`
+		Transcript      []any               `json:"transcript"`
+		Checkpoint      *questionCheckpoint `json:"checkpoint"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
@@ -437,7 +448,7 @@ func readState(dir string) (*state, error) {
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: unexpected data after the question checkpoint", path)
 	}
-	return &state{Request: doc.Request, SourcePath: doc.SourcePath, Origin: doc.Origin, Rounds: doc.Rounds, Transcript: doc.Transcript, Checkpoint: doc.Checkpoint}, nil
+	return &state{Request: doc.Request, RequestRevision: doc.RequestRevision, PinnedInputs: doc.PinnedInputs, SourcePath: doc.SourcePath, Origin: doc.Origin, Rounds: doc.Rounds, Transcript: doc.Transcript, Checkpoint: doc.Checkpoint}, nil
 }
 
 func saveState(dir string, st *state) error {
@@ -1050,11 +1061,17 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	selected, _, err := Navigation(sh.repo)
+	selected, nav, err := Navigation(sh.repo)
 	if err != nil {
 		return 0, err
 	}
-	blocks, err := contextBlocks(promptInput{root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence})
+	var pinned []inputEntry
+	var capture *[]inputEntry
+	if sh.ext == nil && len(st.Rounds) == 0 {
+		capture = &pinned
+	}
+	blocks, err := contextBlocks(promptInput{root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
+		head: nav["revision"].(map[string]any)["head"].(string), inputs: capture})
 	if err != nil {
 		return 0, err
 	}
@@ -1063,6 +1080,14 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	sh.rounds = st.Rounds
 	input := []any{map[string]any{"role": "user", "content": blocks}}
 	if sh.ext == nil && len(st.Rounds) > 0 {
+		pinned = st.PinnedInputs
+		if pinned == nil {
+			head, _ := st.Origin["head"].(string)
+			pinned = legacyPinnedDocuments(st.Transcript, st.Request, head)
+			if sh.evidence != nil {
+				pinned = append(pinned, sh.evidence.referenceInputs()...)
+			}
+		}
 		input = append(slices.Clone(st.Transcript), map[string]any{"role": "user", "content": completeAnswer(st.Rounds[len(st.Rounds)-1])})
 	}
 	sh.window = newShapeWindow(sh.root, sh.slug, input[:1])
@@ -1094,7 +1119,13 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		}
 	} else {
 		var usage provider.Usage
-		res, usage, err = sh.converse(ctx, input, st.Checkpoint != nil)
+		var advisory []inputEntry
+		if sh.rules != nil {
+			advisory = sh.rules.inputs
+		}
+		sh.client = withInputTransport(sh.client)
+		dispatch := inputDispatch{ev: sh.ev, kind: "shape", identity: sh.cacheID, manifest: contextManifest(st.Request, st.RequestRevision, pinned, advisory)}
+		res, usage, err = sh.converse(ctx, input, st.Checkpoint != nil, &dispatch)
 		if err != nil {
 			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
 				return 0, sh.providerFailed(e)
@@ -1156,6 +1187,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		st.Rounds = append(st.Rounds, round)
 		if sh.ext == nil {
 			st.Transcript = sh.transcript
+			st.PinnedInputs = pinned
 		}
 		if err := sh.captureQuestionCheckpoint(st); err != nil {
 			return 0, err
@@ -1249,7 +1281,7 @@ func (sh *shaping) providerFailed(e *sys.Error) error {
 func (sh *shaping) budgetValue() time.Duration { return budgetOr(sh.budget) }
 
 // converse runs until a valid submission or the invalid-submission budget ends (SHP-4, SHP-8).
-func (sh *shaping) converse(ctx context.Context, input []any, resume bool) (outcome, provider.Usage, error) {
+func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispatch *inputDispatch) (outcome, provider.Usage, error) {
 	var usage provider.Usage
 	turns := newTurns("shape")
 	defer func() { shapeTurnCounts(turns, sh.ev, &sh.requests, sh.budgetValue(), sh.sinceStart) }()
@@ -1342,7 +1374,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool) (outc
 			sh.requests++
 			sent := sh.ev.Millis()
 			sentAt := sh.ev.clock()
-			r, err := sh.client.Respond(ctx, sh.s, req, call)
+			r, err := sh.client.Respond(dispatch.context(ctx), sh.s, req, call)
 			call.End(r, err)
 			sh.ev.ShaperModel(sent, sh.ev.Millis())
 			sh.modelTime = sh.ev.clock().Sub(sentAt)

@@ -35,13 +35,20 @@ func ShellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
+const missingReadme = "(no README.md)"
+
 // ReadmeText is the root README.md, or `(no README.md)`.
 func ReadmeText(root string) string {
+	text, _ := readmeBody(root)
+	return text
+}
+
+func readmeBody(root string) (string, bool) {
 	b, err := os.ReadFile(filepath.Join(root, "README.md"))
 	if err != nil {
-		return "(no README.md)"
+		return missingReadme, false
 	}
-	return string(b)
+	return string(b), true
 }
 
 // ProviderRole is a project role as the provider package takes it.

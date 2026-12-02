@@ -57,3 +57,33 @@ func TestInputFieldsKeepTheirMeaning(t *testing.T) {
 		t.Fatalf("PreflightInput %+v", pf)
 	}
 }
+
+// Existing callers omit RequestRevision. A component caller may bind a correction revision
+// without changing the correction sent by the Revise route.
+func TestOptionalRequestRevision(t *testing.T) {
+	t.Parallel()
+	f, hash := refineDraft(t, refinement("c1", intentPath, intentMD))
+	in := shapeInput(f)
+	if in.RequestRevision != "" {
+		t.Fatalf("default request revision = %q", in.RequestRevision)
+	}
+	in.Revise = hash
+	in.Request = "Clarify only the existing draft; preserve its executable contract."
+	in.RequestRevision = "issue:correction-3"
+	if exit, err := shape.Shape(context.Background(), f.S, in); exit != 0 || err != nil {
+		t.Fatalf("Revise: exit %d, err %v", exit, err)
+	}
+	var manifests []map[string]any
+	for _, e := range f.refineEvents() {
+		if e["event"] == "context_inputs" {
+			manifests = append(manifests, e["input_manifest"].(map[string]any))
+		}
+	}
+	if len(manifests) != 1 {
+		t.Fatalf("Revise receipts: %v", manifests)
+	}
+	request := manifests[0]["request"].(map[string]any)
+	if request["revision"] != in.RequestRevision || request["sha256"] != shape.ContentHash([]byte(in.Request)) {
+		t.Fatalf("correction receipt: %v", request)
+	}
+}

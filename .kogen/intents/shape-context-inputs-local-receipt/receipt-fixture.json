@@ -1,0 +1,142 @@
+[
+  {
+    "event": "context_inputs",
+    "input_manifest": {
+      "entries": [
+        {
+          "disposition": "selected",
+          "id": "65ead48ac640e45643fdcfa3f3a96334eaba99a8735a491bb19bcb61f80e70d7",
+          "kind": "document",
+          "reason": "included",
+          "revision": null,
+          "sha256": "631f7ad0ce8283fd8147656e2d1dbc9b8b7dca7e4a32af0686f9cacbedeb817c",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "selected",
+          "id": "73e3a949ee9eeddfee9a48c70b8b2c6bf3ef25d35f5980527aa7655c3f8b24c3",
+          "kind": "document",
+          "reason": "included",
+          "revision": "b123722118011a519ab51ae1d00785001bd5afb8",
+          "sha256": "5cfdcaec922dc6083d0e0e0bb32a9184cbb70b860e62be1eed40bd1d469f8d01",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "skipped",
+          "id": "80ee3e41e2d67089339a08a1c1210bb2188841317fba34df88bc241db5f3be31",
+          "kind": "document",
+          "reason": "reference_only",
+          "revision": null,
+          "sha256": "3b9ca0d69c97bb1dd2ed48af44b8c1abde066e551443ec9e3c58b4f33399fc0b",
+          "supplied_sha256": null
+        }
+      ],
+      "request": {
+        "disposition": "selected",
+        "reason": "included",
+        "revision": "issue:2",
+        "sha256": "d3a300bce8bf8265ba4e7b77b04a3c85b9f270e13fcd9a7f57feeedb4893234c"
+      },
+      "version": 1
+    },
+    "invocation_id": "conversation-e62262641343d0fc",
+    "kind": "shape"
+  },
+  {
+    "event": "context_inputs",
+    "input_manifest": {
+      "entries": [
+        {
+          "disposition": "selected",
+          "id": "188a27e9140906a7a89b7af6cc74c010d8db8a0c6bc74bd775f847aeb38ae273",
+          "kind": "document",
+          "reason": "included",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "40d43b16747c794d574da08c7f41498b9fbbd27d5e0e23e59fb9d425e690a2cf",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "selected",
+          "id": "526f55e196fd08a36b687c94162261f6466da06d613b538b49f61e25e83465b1",
+          "kind": "document",
+          "reason": "included",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "d71c228cccf3aa0d8cd58bc9d15ceab92df55f8a00859a2b4e388b50e08f2851",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "selected",
+          "id": "65ead48ac640e45643fdcfa3f3a96334eaba99a8735a491bb19bcb61f80e70d7",
+          "kind": "document",
+          "reason": "included",
+          "revision": null,
+          "sha256": "631f7ad0ce8283fd8147656e2d1dbc9b8b7dca7e4a32af0686f9cacbedeb817c",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "selected",
+          "id": "73e3a949ee9eeddfee9a48c70b8b2c6bf3ef25d35f5980527aa7655c3f8b24c3",
+          "kind": "document",
+          "reason": "included",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "5cfdcaec922dc6083d0e0e0bb32a9184cbb70b860e62be1eed40bd1d469f8d01",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "selected",
+          "id": "8e2f0b5225695bc3c6a1da0341783d2728c55ba7f9482b7f51bed2c15c69f8dd",
+          "kind": "document",
+          "reason": "included",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "cd4cdb614302dbc114fc33b8e3168d66fae86ca3ae2ef9f678f6d1eb05a3b684",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "selected",
+          "id": "configured-checks",
+          "kind": "summary",
+          "reason": "included",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "87c0fd7953168a8ab55d787bda3a2452dc4fceb26d49e9162f4bfa5915e95296",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "selected",
+          "id": "configured-fixers",
+          "kind": "summary",
+          "reason": "included",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "supplied_sha256": null
+        },
+        {
+          "disposition": "truncated",
+          "id": "configured-protection",
+          "kind": "summary",
+          "reason": "display_limit",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "55013a46c8ae6f1fa0e121801e62247abce138b543ed5ffc80dbf1c0e4ee42db",
+          "supplied_sha256": "69853f129382e495f22dd6e12e9946d3d38fb8e37f91d2979f6219265754741c"
+        },
+        {
+          "disposition": "selected",
+          "id": "configured-setup",
+          "kind": "summary",
+          "reason": "included",
+          "revision": "0b189dd2e57202420748d36ddac1825275ff8a99",
+          "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "supplied_sha256": null
+        }
+      ],
+      "request": {
+        "disposition": "selected",
+        "reason": "included",
+        "revision": null,
+        "sha256": "170df671907f858bdf9482eb986625ca75cdfc8a5f13f3c6aed251104cbc14af"
+      },
+      "version": 1
+    },
+    "invocation_id": "conversation-8e92bcf90558fcb3",
+    "kind": "refine"
+  }
+]

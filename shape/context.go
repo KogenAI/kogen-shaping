@@ -393,6 +393,8 @@ type promptInput struct {
 	current digestOf
 	// evidence is the verified evidence manifest bound to the run; nil without one.
 	evidence *evidenceAttachment
+	head     string
+	inputs   *[]inputEntry
 }
 
 // roundsText is the shaper's earlier questions and the caller's answers, one `Round <k>:` block
@@ -463,6 +465,9 @@ func contextBlocks(p promptInput) ([]any, error) {
 			return nil, err
 		}
 		b.WriteString(line + "\n\n")
+		if p.inputs != nil {
+			*p.inputs = append(*p.inputs, p.evidence.referenceInputs()...)
+		}
 	}
 	if roundText != "" {
 		b.WriteString("# Your earlier questions and the caller's answers (cite them as `(source: answer <n>)` using the numbers of the latest round)\n\n" + roundText + "\n")
@@ -477,8 +482,14 @@ func contextBlocks(p promptInput) ([]any, error) {
 	if stepsDir != "" {
 		fmt.Fprintf(&b, "Acceptance helpers in other languages belong under `%s/%s__<suffix>/`, for example `%s/%s__driver/main.go` or `%s/%s__driver/check.exs`. List each helper under Acceptance and submit its contents with the step files. Files under the Intent directory may hold data, but cannot be listed as Acceptance step artifacts.\n\n", stepsDir, p.slug, stepsDir, p.slug, stepsDir, p.slug)
 	}
-	b.WriteString("# Project instructions (README.md)\n\n" + ReadmeText(p.root) + "\n\n")
-	b.WriteString("# Testing rules (docs/testing-rules.md)\n\n" + agent.Prompt(agent.TestingRules) + "\n\n")
+	readme, available := readmeBody(p.root)
+	testing := agent.Prompt(agent.TestingRules)
+	b.WriteString("# Project instructions (README.md)\n\n" + readme + "\n\n")
+	b.WriteString("# Testing rules (docs/testing-rules.md)\n\n" + testing + "\n\n")
+	if p.inputs != nil {
+		*p.inputs = append(*p.inputs, documentInput("README.md", p.head, readme, available),
+			documentInput("docs/testing-rules.md", "", testing, true))
+	}
 	b.WriteString("# Configured commands (.kogen/project.yaml)\n\n")
 	fmt.Fprintf(&b, "setup: %s\nfix: %s\nchecks: %s\nacceptance: %s\n", InspectStrings(p.cfg.Setup), InspectStrings(p.cfg.Fix), strings.Join(checks, ", "), runCommand)
 	b.WriteString("  (it runs with KOGEN_ACCEPTANCE_FEATURES set to the Intent's feature path and KOGEN_ACCEPTANCE_REPORT to the report path)\n\n")

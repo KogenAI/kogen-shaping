@@ -30,11 +30,12 @@ import (
 // refineInput carries an explicit ready-package Shape revision.
 // already read by the caller, and the full baseline hash of the draft it corrects (SHP-11).
 type refineInput struct {
-	Project     string // a directory inside the project's repository; empty: the session's directory
-	Slug        string // valid by the caller (3 to 48 lowercase letters, digits and dashes)
-	Hash        string // the full 64-character lowercase SHA-256 from the draft's review card
-	Request     string // the correction request: never empty
-	RequestPath string // the absolute path it was read from; empty for standard input
+	Project         string // a directory inside the project's repository; empty: the session's directory
+	Slug            string // valid by the caller (3 to 48 lowercase letters, digits and dashes)
+	Hash            string // the full 64-character lowercase SHA-256 from the draft's review card
+	Request         string // the correction request: never empty
+	RequestRevision string // optional opaque revision of the correction
+	RequestPath     string // the absolute path it was read from; empty for standard input
 	// Tools are Kogen's own Node, Quint and Cucumber. When zero they come from InstallRoot.
 	Tools       verify.Tools
 	InstallRoot string
@@ -315,7 +316,12 @@ func (r *refine) run(ctx context.Context) (exit int, err error) {
 	}
 
 	role := r.cfg.Models["shape"]
-	blocks, err := r.context()
+	var pinned []inputEntry
+	var capture *[]inputEntry
+	if r.ext == nil {
+		capture = &pinned
+	}
+	blocks, err := r.context(capture)
 	if err != nil {
 		return 0, err
 	}
@@ -332,7 +338,9 @@ func (r *refine) run(ctx context.Context) (exit int, err error) {
 	if r.ext != nil {
 		changes, ready, err = r.converseExternal(ctx, role, blocks)
 	} else {
-		changes, ready, usage, err = r.converse(ctx, role, defs, input)
+		r.client = withInputTransport(r.client)
+		dispatch := inputDispatch{ev: r.ev, kind: "refine", identity: r.cacheID, manifest: contextManifest(r.in.Request, r.in.RequestRevision, pinned, nil)}
+		changes, ready, usage, err = r.converse(ctx, role, defs, input, &dispatch)
 	}
 	if err != nil {
 		return 0, err
@@ -749,19 +757,36 @@ func refineReadyRecord(ready *verify.Ready) map[string]any {
 // refineInspectLimit is the number of elements Elixir's inspect/1 prints before `...`.
 const refineInspectLimit = 50
 
-func refineInspect(items []string, wrap func(string) string) string {
-	var parts []string
-	for i, it := range items {
-		if i == refineInspectLimit {
-			parts = append(parts, "...")
-			break
-		}
+// refineSummary renders both views from the same item strings, retaining the existing
+// bracketed display and its omission marker.
+func refineSummary(items []string, wrap func(string) string, head, id string, inputs *[]inputEntry) string {
+	limit := min(len(items), refineInspectLimit)
+	parts := make([]string, 0, limit)
+	for _, it := range items[:limit] {
 		parts = append(parts, wrap(it))
 	}
-	return "[" + strings.Join(parts, ", ") + "]"
+	bracket := func(parts []string) string { return "[" + strings.Join(parts, ", ") + "]" }
+	displayed := bracket(parts)
+	truncated := limit < len(items)
+	if truncated {
+		displayed = "[" + strings.Join(parts, ", ") + ", ...]"
+	}
+	if inputs != nil {
+		for _, it := range items[limit:] {
+			parts = append(parts, wrap(it))
+		}
+		entry := includedInput("summary", id, inputRevision(head), bracket(parts))
+		if truncated {
+			entry.Disposition, entry.Reason = "truncated", "display_limit"
+			digest := ContentHash([]byte(displayed))
+			entry.SuppliedSHA256 = &digest
+		}
+		*inputs = append(*inputs, entry)
+	}
+	return displayed
 }
 
-func (r *refine) context() ([]any, error) {
+func (r *refine) context(inputs *[]inputEntry) ([]any, error) {
 	// Owned authority is already included in full below; unrelated repository
 	// declarations are retrieved on demand rather than pinned into every window.
 	selected, _, err := Navigation(r.repo)
@@ -786,7 +811,11 @@ func (r *refine) context() ([]any, error) {
 	}
 	var originals []string
 	for _, p := range sortedKeys(r.originals) {
-		originals = append(originals, "--- "+p+"\n"+string(r.originals[p]))
+		body := string(r.originals[p])
+		originals = append(originals, "--- "+p+"\n"+body)
+		if inputs != nil {
+			*inputs = append(*inputs, documentInput(p, r.head, body, true))
+		}
 	}
 	acceptance := ""
 	if r.cfg.Acceptance != nil {
@@ -804,7 +833,7 @@ func (r *refine) context() ([]any, error) {
 	b.WriteString(strings.Join(originals, "\n") + "\n")
 	b.WriteString("# Exclusively owned editable files\n" + strings.Join(r.allowed, "\n") + "\n")
 	b.WriteString("# Protection and commands\n")
-	b.WriteString("Configured protected files: " + refineInspect(protected, quoted) + "\n")
+	b.WriteString("Configured protected files: " + refineSummary(protected, quoted, r.head, "configured-protection", inputs) + "\n")
 	if r.revision != nil {
 		b.WriteString(revisionTopology + "\n")
 	} else {
@@ -814,12 +843,18 @@ func (r *refine) context() ([]any, error) {
 	if r.cfg.Acceptance != nil && r.cfg.Acceptance.StepsDir != "" {
 		fmt.Fprintf(&b, "Acceptance helpers in other languages belong under `%s/%s__<suffix>/`; list them under Acceptance and submit their contents. Files in the Intent directory cannot be listed as Acceptance step artifacts.\n", r.cfg.Acceptance.StepsDir, r.slug)
 	}
-	b.WriteString("Setup: " + refineInspect(r.cfg.Setup, quoted) + "\n")
-	b.WriteString("Checks: " + refineInspect(checks, same) + "\n")
-	b.WriteString("Fixers: " + refineInspect(r.cfg.Fix, quoted) + "\n")
+	b.WriteString("Setup: " + refineSummary(r.cfg.Setup, quoted, r.head, "configured-setup", inputs) + "\n")
+	b.WriteString("Checks: " + refineSummary(checks, same, r.head, "configured-checks", inputs) + "\n")
+	b.WriteString("Fixers: " + refineSummary(r.cfg.Fix, quoted, r.head, "configured-fixers", inputs) + "\n")
 	b.WriteString("Acceptance: " + acceptance + "\n")
-	b.WriteString("# Project README\n" + ReadmeText(r.root) + "\n")
-	b.WriteString("# Testing rules\n" + agent.Prompt(agent.TestingRules) + "\n")
+	readme, available := readmeBody(r.root)
+	testing := agent.Prompt(agent.TestingRules)
+	b.WriteString("# Project README\n" + readme + "\n")
+	b.WriteString("# Testing rules\n" + testing + "\n")
+	if inputs != nil {
+		*inputs = append(*inputs, documentInput("README.md", r.head, readme, available),
+			documentInput("docs/testing-rules.md", "", testing, true))
+	}
 
 	dynamic := "# Original baseline observations\n" +
 		"Exact retained readiness result: " + filepath.Join(r.evidence, "original-readiness-observations.json") + "\n" +
@@ -926,7 +961,7 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 
 // converse runs the conversation until a ready complete candidate, an unsupported
 // correction, or exhaustion of the invalid-submission budget (SHP-11).
-func (r *refine) converse(ctx context.Context, role project.Role, defs []any, input []any) (map[string]string, *verify.Ready, provider.Usage, error) {
+func (r *refine) converse(ctx context.Context, role project.Role, defs []any, input []any, dispatch *inputDispatch) (map[string]string, *verify.Ready, provider.Usage, error) {
 	var usage provider.Usage
 	turns := newTurns("refine")
 	defer turns.counts(r.ev)
@@ -1008,7 +1043,7 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 		req.Input = input
 		turns.announce(req, role, r.ev)
 		call := r.ev.BeginCall("shape", "", map[string]any{"head": r.head, "tree": r.tree}, "targeted refinement", role).Sized(r.client, req)
-		resp, err := r.client.Respond(ctx, r.s, req, call)
+		resp, err := r.client.Respond(dispatch.context(ctx), r.s, req, call)
 		call.End(resp, err)
 		if err != nil {
 			return nil, nil, usage, err
