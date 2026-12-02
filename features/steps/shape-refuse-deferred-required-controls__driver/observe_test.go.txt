@@ -1,0 +1,148 @@
+package shape
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// Script only model responses. Shape, contract review, Git patches and Cucumber are real.
+func TestObserveRequiredShapeControls(t *testing.T) {
+	const behavior = "Make calc.isEven distinguish even and odd integers."
+	const obligation = "Supply the always-even and always-odd wrong-implementation control patches in controls.json and preflight them before submission. Deferral is not allowed."
+	const base = "exports.isEven = () => true;"
+	const correct = "exports.isEven = n => n % 2 === 0;"
+	const local = ".kogen/local/shaping/is-even/"
+	mode, authority := os.Getenv("SHAPE_CONTROLS_CASE"), os.Getenv("SHAPE_CONTROLS_AUTHORITY")
+	request := behavior
+	intent := strings.Replace(shpScopedIntentMD, "calc.is_even(n) returns True for even integers.", behavior, 1)
+	intent = strings.Replace(intent, "Non-integers raise TypeError.", "Even and odd integers produce opposite results.", 1)
+	source := "<request>"
+	switch authority {
+	case "request":
+		request += "\n\n" + obligation
+	case "intent":
+		source = project.IntentMDPath(shpSlug)
+		intent = strings.Replace(intent, "\n## Decisions", "\n"+obligation+"\n\n## Decisions", 1)
+	case "permitted":
+		source = ""
+		request += "\n\nExecutable wrong-implementation controls may be deferred for this package."
+	default:
+		t.Fatalf("unknown control authority %q", authority)
+	}
+	patch := func(from, to string) map[string]string {
+		return map[string]string{"patch": "--- a/calc.js\n+++ b/calc.js\n@@ -1 +1 @@\n-" + from + "\n+" + to + "\n"}
+	}
+	wrong := func(name, scenario, step, body string) map[string]any {
+		return map[string]any{"name": name, "scenario": scenario, "step": "Then is-even: it is " + step, "files": map[string]any{"calc.js": patch(correct, body)}}
+	}
+	wrongs := []any{wrong("always-even", "Odd numbers", "not even", base), wrong("always-odd", "Even numbers", "even", "exports.isEven = () => false;")}
+	switch mode {
+	case "missing":
+		wrongs = wrongs[:1]
+	case "ineffective":
+		wrongs[1] = wrong("always-odd", "Even numbers", "even", "exports.isEven = n => n % 2 === 0; // unchanged behavior")
+	case "deferred", "complete", "malformed":
+	default:
+		t.Fatalf("unknown control case %q", mode)
+	}
+	controls, err := json.Marshal(map[string]any{"correct": map[string]any{"files": map[string]any{"calc.js": patch(base, correct)}}, "wrong": wrongs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == "deferred" {
+		controls = []byte(`{"deferred":"reference exceeds the shaping budget"}`)
+	} else if mode == "malformed" {
+		controls = []byte(`{"deferred":""}`)
+	}
+	files := shpFiles()["files"].([]any)
+	files[0].(map[string]any)["content"] = intent
+	files[2].(map[string]any)["content"] = `const {Given, Then} = require('@cucumber/cucumber');
+const assert = require('node:assert/strict');
+Given('is-even: the number {int}', function (n) { this.n = n; });
+Then('is-even: it is even', function () { assert.equal(require('../../calc').isEven(this.n), true); });
+Then('is-even: it is not even', function () { assert.equal(require('../../calc').isEven(this.n), false); });
+`
+	files = append(files, map[string]any{"path": project.IntentDir(shpSlug) + "/controls.json", "content": string(controls)})
+	f := newShpFx(t, shpSubmit("candidate", map[string]any{"files": files}), shpAck("ack-1"), shpAck("ack-2"))
+	f.write("calc.js", base+"\n")
+	f.write("features/steps/calc_steps.js", "// existing\n")
+	// Record finished Cucumber invocations in the native overlay tree, not fixture declarations
+	// or readonly contract calls. The separate unpassable run uses a different preload.
+	trace := filepath.Join(f.Aux, "control-runs")
+	f.write("accept.sh", `#!/bin/sh
+NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict --require 'features/steps/*.js' --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"
+status=$?
+case "$NODE_OPTIONS" in
+  *kogen-wrong-implementation*) printf '%s %s\n' "$status" "$KOGEN_ACCEPTANCE_FEATURES" >> `+ShellQuote(trace)+` ;;
+esac
+exit "$status"
+`)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "real acceptance fixture")
+	f.Prov.route = func(req map[string]any) *shpStep {
+		if contractKind(req) != SubmitContractReviewTool {
+			return nil
+		}
+		review := map[string]any{"findings": []any{}, "environment": []any{}, "invented": []any{}, "guarantees": []any{}, "failure_modes": []any{}, "properties": []any{map[string]any{
+			"property": "distinguishes even and odd integers", "request": behavior, "kind": "new", "observable": true, "scenarios": []string{"Even numbers", "Odd numbers"}, "decision": "", "issues": []any{}, "kept_steps": []any{},
+		}}}
+		// Send the new agreement field only when the real reviewer tool advertises it.
+		// Older Shape still gets its normal clean review with one counted property.
+		if strings.Contains(fmt.Sprint(req["tools"]), "required_controls:") {
+			review["required_controls"] = []any{}
+			if source != "" {
+				review["required_controls"] = []any{map[string]any{"path": source, "quote": obligation, "names": []string{"always-even", "always-odd"}}}
+			}
+		}
+		answer := shpAnswer(shpCall("agreement", SubmitContractReviewTool, review))
+		return &answer
+	}
+	code, err := f.shape(request)
+	if err != nil {
+		e, ok := sys.AsError(err)
+		if !ok || e.Class != "intent" || e.Reason != "not_ready" {
+			t.Fatalf("Shape fixture failed outside its package gate: %v\n%s", err, f.Stderr)
+		}
+		code = e.Exit
+	}
+	readOptional := func(path string) []byte {
+		b, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var runs []string
+	if b := readOptional(trace); len(b) > 0 {
+		runs = strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	}
+	feedback := ""
+	if reqs := f.Prov.requests(); len(reqs) > 1 {
+		feedback = shpOutputs(reqs[1])["candidate"]
+	}
+	contractInput := ""
+	if reqs := f.Prov.contractRequests(); len(reqs) > 0 {
+		contractInput = ccInput(reqs[0])
+	}
+	events := f.events()
+	out, err := json.Marshal(map[string]any{
+		"exit": code, "ready": f.exists(local + "passed.json"), "ready_card": strings.Contains(f.Stdout.String(), "Next: kogen intent approve is-even"),
+		"refusal": json.RawMessage(readOptional(filepath.Join(f.Root, local, "not-ready.json"))),
+		"review":  shpNamed(events, "contract_review"), "properties": shpNamed(events, "property_check"),
+		"controls": shpNamed(events, "wrong_implementation_check"), "refusals": ccRefused(f), "runs": runs,
+		"feedback": feedback, "exact_request": strings.Contains(contractInput, request), "exact_intent": strings.Contains(contractInput, strings.TrimSpace(intent)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SHAPE_CONTROLS_OUT"), out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

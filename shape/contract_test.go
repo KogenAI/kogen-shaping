@@ -392,3 +392,28 @@ func TestShapeMixedBlockedReportNamesOnlyUnprotectedPathsAndTheCorrectedReportIs
 		"No proposals from this submission were retained; earlier proposals are unchanged.")
 	shpContains(t, "stdout", f.Stdout.String(), "required edits touch protected files: config/deploy.cfg\ndeploy settings\n")
 }
+
+func TestRequiredControlsGrounding(t *testing.T) {
+	request := "Supply and preflight controls for this package."
+	intent := "Preflight the named control one."
+	for _, tc := range []struct {
+		name    string
+		raw     any
+		invalid bool
+		count   int
+	}{
+		{"request", []any{map[string]any{"path": "<request>", "quote": request, "names": []any{}}}, false, 1},
+		{"intent", []any{map[string]any{"path": "intent.md", "quote": intent, "names": []any{"one"}}}, false, 1},
+		{"none", []any{}, false, 0},
+		{"ungrounded", []any{map[string]any{"path": "<request>", "quote": intent, "names": []any{}}}, true, 0},
+		{"malformed", []any{map[string]any{"path": "<request>", "quote": request, "names": "one"}}, true, 0},
+		{"name outside quote", []any{map[string]any{"path": "intent.md", "quote": "Preflight the named control", "names": []any{"one"}}}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, invalid := parseRequiredControls(tc.raw, request, "intent.md", intent)
+			if invalid != tc.invalid || len(got) != tc.count {
+				t.Fatalf("got %v invalid %v", got, invalid)
+			}
+		})
+	}
+}

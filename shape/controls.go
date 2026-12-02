@@ -1113,7 +1113,7 @@ func wrongHeadline(n int, slug string, seconds int) string {
 // controls.json, for the checked properties of the review. It returns the refusal, empty when
 // the candidate may go on. It makes no model request.
 func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (contractConfirmed, error) {
-	if sh.ready == nil || len(sh.reviewProps) == 0 {
+	if sh.ready == nil || (len(sh.reviewProps) == 0 && len(sh.requiredControls) == 0 && !sh.requiredControlsInvalid) {
 		return contractConfirmed{}, nil
 	}
 	featureBytes, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))
@@ -1125,7 +1125,7 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 		return contractConfirmed{}, err
 	}
 	props := sh.checkedControlProps(scenarios)
-	if len(props) == 0 {
+	if len(props) == 0 && len(sh.requiredControls) == 0 && !sh.requiredControlsInvalid {
 		return contractConfirmed{}, nil
 	}
 	intent, err := project.ReadIntent(sh.root, sh.slug, nil)
@@ -1140,7 +1140,7 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 	if raw, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), "controls.json")); err == nil {
 		var top map[string]any
 		if json.Unmarshal(raw, &top) == nil {
-			if reason, problems, isDeferred := controlsDeferral(top); isDeferred && len(problems) == 0 {
+			if reason, problems, isDeferred := controlsDeferral(top); isDeferred && len(problems) == 0 && len(sh.requiredControls) == 0 && !sh.requiredControlsInvalid {
 				sh.ev.Record(map[string]any{"event": "wrong_implementation_check", "package": hash, "result": "deferred", "runs": 0,
 					"seconds": 0, "problems": []string{}, "controls": "deferred", "controls_reason": reason})
 				return contractConfirmed{}, nil
@@ -1153,6 +1153,15 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 	lines, controls, plan, err := sh.controlsCheck(ctx, intent, scenarios, feature, stepFiles, props, timeCap, &started)
 	if err != nil {
 		return contractConfirmed{}, err
+	}
+	if len(lines) > 0 {
+		for _, req := range sh.requiredControls {
+			for _, name := range req.names {
+				if !slices.ContainsFunc(controls, func(e controlsEvidence) bool { return e.Name == name }) && !strings.Contains(strings.Join(lines, " "), name) {
+					lines = append(lines, fmt.Sprintf("- required executable control %q was not preflighted", name))
+				}
+			}
+		}
 	}
 	result := "clean"
 	var confirmed contractConfirmed
@@ -1326,10 +1335,32 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		return nil, nil, plan, err
 	}
 	if len(lines) > 0 {
+		if len(sh.requiredControls) > 0 || sh.requiredControlsInvalid {
+			lines = append([]string{"- required executable controls: supply and preflight the required controls"}, lines...)
+		}
 		return lines, []controlsEvidence{}, plan, nil
 	}
+	if sh.requiredControlsInvalid {
+		return []string{"- required executable controls: the contract review obligation is malformed or ungrounded"}, []controlsEvidence{}, plan, nil
+	}
 	if cf.deferred != "" {
+		if len(sh.requiredControls) > 0 {
+			return []string{"- required executable controls: deferral is not permitted; supply and preflight the required controls"}, []controlsEvidence{}, plan, nil
+		}
 		return nil, []controlsEvidence{}, plan, nil
+	}
+	for _, req := range sh.requiredControls {
+		if len(cf.wrong) == 0 {
+			return []string{"- required executable controls: supply a nonempty qualifying wrong set"}, []controlsEvidence{}, plan, nil
+		}
+		for _, name := range req.names {
+			if !slices.ContainsFunc(cf.wrong, func(w controlsImpl) bool { return w.name == name }) {
+				lines = append(lines, fmt.Sprintf("- required executable control %q is missing", name))
+			}
+		}
+	}
+	if len(lines) > 0 {
+		return lines, []controlsEvidence{}, plan, nil
 	}
 	n := 1 + len(cf.wrong)
 	if n > controlsMaxRuns {
@@ -1393,6 +1424,9 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			return timeLine(i), evidence, plan, nil
 		}
 		if run.patch != nil {
+			if len(sh.requiredControls) > 0 || sh.requiredControlsInvalid {
+				*started--
+			}
 			who, tail := "the correct implementation", ""
 			if i > 0 {
 				who, tail = impl, " with the correct implementation applied"
@@ -1401,6 +1435,17 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		}
 		runs = append(runs, run)
 		if i == 0 {
+			if len(sh.requiredControls) > 0 && len(props) == 0 {
+				failed := !run.complete
+				for _, sc := range scenarios {
+					if run.cases[sc.Line].status() != "passed" {
+						failed = true
+					}
+				}
+				if failed {
+					return []string{"- required executable controls: the correct reference did not pass acceptance"}, evidence, plan, nil
+				}
+			}
 			correctTook = sh.ev.clock().Sub(begin)
 			if lines := controlsUnreachable(props, scenarios, feature, run); len(lines) > 0 {
 				plan.reference = referenceFailureLines(props, scenarios, feature, run)
@@ -1410,5 +1455,33 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			evidence = append(evidence, controlsEvidenceOf(cf.wrong[i-1], scenarios, feature, run, stepFiles))
 		}
 	}
-	return controlsJudgeAll(props, cf, scenarios, feature, runs, stepFiles), evidence, plan, nil
+	lines = controlsJudgeAll(props, cf, scenarios, feature, runs, stepFiles)
+	for _, req := range sh.requiredControls {
+		qualified := false
+		for wi, w := range cf.wrong {
+			if len(req.names) > 0 && !slices.Contains(req.names, w.name) {
+				continue
+			}
+			run := runs[wi+1]
+			passed := false
+			if run.complete {
+				for _, k := range controlsWitness(scenarios, w, feature) {
+					rule, _ := controlsJudge(w, scenarios[k], run.cases[scenarios[k].Line], controlsStepLines(scenarios[k], w.step, feature), feature, run, stepFiles)
+					if rule == 0 {
+						passed = true
+						break
+					}
+				}
+			}
+			if passed {
+				qualified = true
+			} else if len(req.names) > 0 {
+				lines = append(lines, fmt.Sprintf("- required executable control %q was not preflighted successfully against its declared assertion", w.name))
+			}
+		}
+		if len(req.names) == 0 && !qualified {
+			lines = append(lines, "- required executable controls: no wrong control failed its declared assertion")
+		}
+	}
+	return lines, evidence, plan, nil
 }

@@ -1194,3 +1194,54 @@ func TestControlsUnnamedFix(t *testing.T) {
 		})
 	}
 }
+
+func TestRequiredControlsWithoutCountedProperties(t *testing.T) {
+	exact := "Then is-even: add of 2 and 3 is 5"
+	base := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef, correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsWrongs(exact, controlsCalc("sub"))}
+	t.Run("required deferral is refused", func(t *testing.T) {
+		c := base
+		c.raw = `{"deferred":"too large"}`
+		f, sh := controlsReal(t, c)
+		sh.reviewProps = nil
+		sh.requiredControls = []requiredControl{{}}
+		result, err := sh.wrongImplementationCheck(context.Background(), "h")
+		if err != nil || !strings.Contains(strings.Join(result.wrong, " "), "required executable controls") {
+			t.Fatalf("result %+v: %v", result, err)
+		}
+		events := shpNamed(f.events(), "wrong_implementation_check")
+		if len(events) != 1 || events[0]["runs"] != float64(0) {
+			t.Fatalf("events %v", events)
+		}
+	})
+	t.Run("unnamed requirement refuses an empty wrong set", func(t *testing.T) {
+		c := base
+		c.wrong = nil
+		_, sh := controlsReal(t, c)
+		sh.reviewProps = nil
+		sh.requiredControls = []requiredControl{{}}
+		result, err := sh.wrongImplementationCheck(context.Background(), "h")
+		if err != nil || result.empty() {
+			t.Fatalf("empty wrong set accepted: %+v: %v", result, err)
+		}
+	})
+	t.Run("unnamed requirement accepts qualified witnesses", func(t *testing.T) {
+		_, sh := controlsReal(t, base)
+		sh.reviewProps = nil
+		sh.requiredControls = []requiredControl{{}}
+		result, err := sh.wrongImplementationCheck(context.Background(), "h")
+		if err != nil || !result.empty() {
+			t.Fatalf("result %+v: %v", result, err)
+		}
+	})
+	t.Run("ungrounded obligation cannot defer", func(t *testing.T) {
+		c := base
+		c.raw = `{"deferred":"too large"}`
+		_, sh := controlsReal(t, c)
+		sh.reviewProps = nil
+		sh.requiredControlsInvalid = true
+		result, err := sh.wrongImplementationCheck(context.Background(), "h")
+		if err != nil || !strings.Contains(strings.Join(result.wrong, " "), "ungrounded") {
+			t.Fatalf("result %+v: %v", result, err)
+		}
+	})
+}

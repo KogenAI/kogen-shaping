@@ -43,6 +43,7 @@ const (
 
 var contractReviewInstructions = strings.Join([]string{
 	"You check one candidate Intent before any Build is spent on it. Find acceptance expectations that no correct implementation of the Intent can pass.",
+	"Report explicit requirements in the exact Request or candidate Intent to supply and preflight executable wrong-implementation controls for this package in required_controls, with path <request> or the candidate intent.md path, an exact quote and the required control names (empty for an unnamed requirement). Do not report suggestions or requirements for another package. Use [] when none.",
 	"Read-only: use only read_file, list_files and search_text, then call " + SubmitContractReviewTool + " once.",
 	"An expectation is an assertion, an expected value or output, or a call with its arguments, in the candidate acceptance.feature or in a step file the Intent lists under Acceptance. Report a finding only when the expectation contradicts the candidate intent.md (a rule, table, example or boundary it states) or another acceptance expectation in this candidate, or the original Request, or the behaviour of repository code or text that the candidate does not change and the Intent keeps unchanged (for example an output envelope, a required argument, or a file another command writes).",
 	"Compare expectations across all scenarios against the same finished implementation and the Request, including a file required to change in one scenario and stay unchanged in another. Different fixture inputs can validly give different results; do not report those as conflicts. For a cross-scenario finding name both scenarios in why and quote the conflicting expectation as contract; for a request conflict use contract.path <request> and quote the Request exactly.",
@@ -108,9 +109,10 @@ func contractReviewSchema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"findings": map[string]any{"type": "array", "items": item}, "environment": map[string]any{"type": "array", "items": env}, "properties": map[string]any{"type": "array", "items": propertySchema()},
-			"invented": map[string]any{"type": "array", "items": invented}, "guarantees": map[string]any{"type": "array", "items": guarantee}, "failure_modes": map[string]any{"type": "array", "items": mode},
+			"required_controls": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"path": s, "quote": s, "names": map[string]any{"type": "array", "items": s}}, "required": []any{"path", "quote", "names"}, "additionalProperties": false}},
+			"invented":          map[string]any{"type": "array", "items": invented}, "guarantees": map[string]any{"type": "array", "items": guarantee}, "failure_modes": map[string]any{"type": "array", "items": mode},
 		},
-		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes"},
+		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes", "required_controls"},
 		"additionalProperties": false,
 	}
 }
@@ -640,6 +642,8 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 
 func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observations string, source contractReviewSource) (contractConfirmed, error) {
 	sh.reviewProps = nil
+	sh.requiredControls = nil
+	sh.requiredControlsInvalid = false
 	reviewPath := ""
 	if sh.ready != nil && observations != "" {
 		reviewPath = sh.lastObservationsPath
@@ -764,6 +768,16 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	sh.reviewProps = nil
 	if why == "" {
 		var rest map[string]any
+		if raw, exists := args["required_controls"]; exists {
+			sh.requiredControls, sh.requiredControlsInvalid = parseRequiredControls(raw, source.request, project.IntentMDPath(sh.slug), string(intentBytes))
+			copyArgs := make(map[string]any, len(args))
+			for k, v := range args {
+				if k != "required_controls" {
+					copyArgs[k] = v
+				}
+			}
+			args = copyArgs
+		}
 		if rest, audit, why = auditPayload(args); why == "" {
 			findings, envFindings, props, why = parseContractReviewProperties(rest)
 		}
@@ -771,7 +785,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 			why = "invalid " + SubmitContractReviewTool + " payload: " + why
 		}
 	}
-	if why != "" {
+	if why != "" && !sh.requiredControlsInvalid {
 		return incomplete(why, 0, 0, nil, nil)
 	}
 	sh.reviewProps = props
@@ -1100,4 +1114,54 @@ func keptAssertionFailures(ready *verify.Ready, kept map[string]bool) map[keptSc
 		}
 	}
 	return out
+}
+
+// requiredControl records a requirement grounded in the exact review inputs.
+type requiredControl struct{ names []string }
+
+func parseRequiredControls(raw any, request, intentPath, intent string) ([]requiredControl, bool) {
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, true
+	}
+	var out []requiredControl
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok || !exactKeys(m, "path", "quote", "names") {
+			return nil, true
+		}
+		path, p := m["path"].(string)
+		quote, q := m["quote"].(string)
+		source := ""
+		if path == "<request>" {
+			source = request
+		} else if path == intentPath {
+			source = intent
+		}
+		if !p || !q || strings.TrimSpace(quote) == "" || !strings.Contains(source, quote) {
+			return nil, true
+		}
+		var names []string
+		switch ns := m["names"].(type) {
+		case []any:
+			for _, n := range ns {
+				name, ok := n.(string)
+				if !ok || strings.TrimSpace(name) == "" || !strings.Contains(quote, name) {
+					return nil, true
+				}
+				names = append(names, name)
+			}
+		case []string:
+			for _, name := range ns {
+				if strings.TrimSpace(name) == "" || !strings.Contains(quote, name) {
+					return nil, true
+				}
+				names = append(names, name)
+			}
+		default:
+			return nil, true
+		}
+		out = append(out, requiredControl{names})
+	}
+	return out, false
 }
