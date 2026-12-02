@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
@@ -1404,13 +1405,22 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	evidence := []controlsEvidence{}
 	var correctTook time.Duration
 	runs := make([]controlsRunResult, 0, n)
+	// Only the trusted qualification fixture can opt in, and only for exactly two
+	// wrong witnesses. The full reference is always a batch of one.
+	paired := sh.trialWrongPair && len(cf.wrong) == 2
 	timeLine := func(completed int) []string {
+		line := fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; the cap is the larger of %d seconds and %d seconds per planned run) after %d of %d runs completed; the check stopped.",
+			seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), completed, n)
+		rejected := controlsFinishedRejected(props, cf, scenarios, feature, runs, stepFiles)
+		if paired {
+			// Wall time divided by completed runs is not an arm duration when they overlap.
+			return append([]string{line}, rejected...)
+		}
 		average := 0
 		if completed > 0 {
 			average = int(sh.ev.clock().Sub(begin).Seconds()) / completed
 		}
-		line := fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; the cap is the larger of %d seconds and %d seconds per planned run) after %d of %d runs completed; the check stopped. The completed runs took %d seconds on average.",
-			seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), completed, n, average)
+		line += fmt.Sprintf(" The completed runs took %d seconds on average.", average)
 		took := correctTook
 		if len(runs) == 0 {
 			// The cap ended the correct run itself: it ran for everything elapsed so far.
@@ -1422,67 +1432,120 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			line += " Make the implementations or the steps faster."
 		}
 		// A run that finished keeps its verdict.
-		return append([]string{line}, controlsFinishedRejected(props, cf, scenarios, feature, runs, stepFiles)...)
+		return append([]string{line}, rejected...)
 	}
-	for i := 0; i < n; i++ {
+	type arm struct {
+		impl     string
+		expected []project.Scenario
+		overlays []controlsOverlay
+		result   controlsRunResult
+		err      error
+	}
+	for i := 0; i < n; {
 		if deadline.Sub(sh.ev.clock()) <= 0 {
 			return timeLine(i), evidence, plan, nil
 		}
-		impl, overlays := "correct implementation", []controlsOverlay{cf.correct}
-		if i > 0 {
-			impl = fmt.Sprintf("wrong implementation \"%s\"", cf.wrong[i-1].name)
-			overlays = append(overlays, cf.wrong[i-1].overlay)
+		width := 1
+		if paired && i == 1 {
+			width = 2
 		}
-		sh.progress(fmt.Sprintf("kogen: wrong-implementation check: run %d of %d (%s)", i+1, n, impl))
-		*started++
-		// The correct implementation runs the whole feature, the only full guard; each wrong
-		// implementation runs only its witness.
-		expected, narrow := scenarios, false
-		if i > 0 {
-			narrow = true
-			expected = nil
-			for _, k := range controlsWitness(scenarios, cf.wrong[i-1], feature) {
-				expected = append(expected, scenarios[k])
+		var arms [2]arm
+		for j := range width {
+			a, index := &arms[j], i+j
+			a.impl, a.overlays = "correct implementation", []controlsOverlay{cf.correct}
+			// Each wrong implementation runs just its witness over the correct overlay.
+			if index == 0 {
+				a.expected = scenarios
+			} else {
+				w := cf.wrong[index-1]
+				a.impl = fmt.Sprintf("wrong implementation \"%s\"", w.name)
+				a.overlays = append(a.overlays, w.overlay)
+				for _, k := range controlsWitness(scenarios, w, feature) {
+					a.expected = append(a.expected, scenarios[k])
+				}
 			}
+			sh.progress(fmt.Sprintf("kogen: wrong-implementation check: run %d of %d (%s)", index+1, n, a.impl))
+			*started++
 		}
-		run, err := sh.controlsRun(ctx, expected, narrow, deadline, overlays...)
-		if err != nil {
-			return nil, nil, plan, err
+		run := func(a *arm) {
+			a.result, a.err = sh.controlsRun(ctx, a.expected, i > 0, deadline, a.overlays...)
 		}
-		if run.cutOff {
-			return timeLine(i), evidence, plan, nil
-		}
-		if run.patch != nil {
-			if len(sh.requiredControls) > 0 || sh.requiredControlsInvalid {
-				*started--
+		if width == 1 {
+			run(&arms[0])
+		} else {
+			// Both arms share the original deadline. Join both command groups before
+			// using either result, including when the first-listed arm times out.
+			var wg sync.WaitGroup
+			for j := range width {
+				wg.Go(func() { run(&arms[j]) })
 			}
-			who, tail := "the correct implementation", ""
-			if i > 0 {
-				who, tail = impl, " with the correct implementation applied"
-			}
-			return []string{fmt.Sprintf("- controls.json: %s: %s: the patch does not apply to the candidate tree%s: %s%s", who, run.patch.path, tail, run.patch.reason, run.patch.failed)}, evidence, plan, nil
+			wg.Wait()
 		}
-		runs = append(runs, run)
-		if i == 0 {
-			if len(sh.requiredControls) > 0 && len(props) == 0 {
-				failed := !run.complete
+		completed := i
+		var missing, patchLines []string
+		cutOff := false
+		for j := range width {
+			a, index := &arms[j], i+j
+			result := a.result
+			if a.err != nil {
+				return nil, nil, plan, a.err
+			}
+			if result.cutOff {
+				cutOff = true
+				if width == 2 {
+					// Keep the slot so a completed peer's verdict is still associated
+					// with its own witness when formatting the cutoff diagnostics.
+					runs = append(runs, result)
+					missing = append(missing, fmt.Sprintf("- %s: no completed result before the deadline", a.impl))
+				}
+				continue
+			}
+			if result.patch != nil {
+				if len(sh.requiredControls) > 0 || sh.requiredControlsInvalid {
+					*started--
+				}
+				who, tail := "the correct implementation", ""
+				if index > 0 {
+					who, tail = a.impl, " with the correct implementation applied"
+				}
+				patchLines = append(patchLines, fmt.Sprintf("- controls.json: %s: %s: the patch does not apply to the candidate tree%s: %s%s", who, result.patch.path, tail, result.patch.reason, result.patch.failed))
+				runs = append(runs, result)
+				continue
+			}
+			completed++
+			runs = append(runs, result)
+			if index > 0 {
+				evidence = append(evidence, controlsEvidenceOf(cf.wrong[index-1], scenarios, feature, result, stepFiles))
+				continue
+			}
+			correctTook = sh.ev.clock().Sub(begin)
+			if lines := controlsUnreachable(props, scenarios, feature, result); len(lines) > 0 {
+				plan.reference = referenceFailureLines(props, scenarios, feature, result)
+				return lines, evidence, plan, nil
+			}
+			if paired || (len(sh.requiredControls) > 0 && len(props) == 0) {
+				failed := !result.complete || (paired && result.acceptStatus != 0)
 				for _, sc := range scenarios {
-					if run.cases[sc.Line].status() != "passed" {
+					if result.cases[sc.Line].status() != "passed" {
 						failed = true
 					}
 				}
 				if failed {
-					return []string{"- required executable controls: the correct reference did not pass acceptance"}, evidence, plan, nil
+					line := "- required executable controls: the correct reference did not pass acceptance"
+					if paired {
+						line = "- no pass is reachable: the correct reference did not pass full acceptance"
+					}
+					return []string{line}, evidence, plan, nil
 				}
 			}
-			correctTook = sh.ev.clock().Sub(begin)
-			if lines := controlsUnreachable(props, scenarios, feature, run); len(lines) > 0 {
-				plan.reference = referenceFailureLines(props, scenarios, feature, run)
-				return lines, evidence, plan, nil
-			}
-		} else {
-			evidence = append(evidence, controlsEvidenceOf(cf.wrong[i-1], scenarios, feature, run, stepFiles))
 		}
+		if cutOff {
+			return append(append(timeLine(completed), missing...), patchLines...), evidence, plan, nil
+		}
+		if len(patchLines) > 0 {
+			return patchLines, evidence, plan, nil
+		}
+		i += width
 	}
 	lines = controlsJudgeAll(props, cf, scenarios, feature, runs, stepFiles)
 	for _, req := range sh.requiredControls {

@@ -1,0 +1,38 @@
+package shape
+
+import (
+ "context"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "strings"
+ "testing"
+ "time"
+)
+
+// This test invokes the controller once; it neither schedules arms nor judges them.
+func TestTwoWitnessQualification(t *testing.T) {
+ mode, out := os.Getenv("PQ_CASE"), os.Getenv("PQ_DIR")
+ script, err := os.ReadFile(os.Getenv("PQ_SCRIPT")); if err != nil { t.Fatal(err) }
+ const exact = "Then is-even: add of 2 and 3 is 5"
+ c := controlsCandidate{feature:controlsCalcFeature(exact), steps:controlsExactDef, correct:map[string]string{"calc.js":controlsCalc("add","sub"),"arm":"correct"},wrong:controlsWrongs(exact,controlsCalc("sub")),base:map[string]string{"work.py":string(script)}}
+ c.wrong[0].Files["arm"]="add"; c.wrong[1].Files["arm"]="sub"
+ if mode=="red" { c.correct["calc.js"]=controlsCalc("sub") }
+ f,sh:=controlsReal(t,c)
+ // The fixture, not an arbitrary controls.json, owns its commands, tool inputs
+ // and writable resources. PQ_CASE is a test input, never product configuration.
+ cmd:="mkdir -p scratch && export TMPDIR=\"$PWD/scratch\" && python3 work.py "
+ sh.cfg.Setup=[]string{cmd+"setup "+ShellQuote(out)+" "+mode}
+ sh.cfg.Acceptance.Run=cmd+"test "+ShellQuote(out)+" "+mode
+ if mode=="deadline" {
+  // Compress only the idle portion of the absolute budget, after reference pass.
+  clock:=func() time.Time { now:=time.Now(); if _,e:=os.Stat(filepath.Join(out,"correct.ndjson"));e==nil {return now.Add(controlsTimeCap-5*time.Second)};return now }
+  sh.ev,err=NewEvidenceWithClock(filepath.Join(f.Root,".kogen/local/shaping",shpSlug),shpSlug,clock);if err!=nil {t.Fatal(err)}
+ }
+ sc:=mustScenarios(t,c.feature); started:=0
+ begin:=time.Now(); if err:=os.WriteFile(filepath.Join(out,"running"),nil,0600);err!=nil {t.Fatal(err)}
+ lines,ev,plan,err:=sh.controlsCheck(context.Background(),sh.ready.Intent,sc,strings.Split(c.feature,"\n"),sh.ready.Intent.StepFiles(),sh.checkedControlProps(sc),controlsTimeCap,&started)
+ wall:=time.Since(begin).Seconds(); if err!=nil {t.Fatal(err)}
+ b,err:=json.Marshal(map[string]any{"wall":wall,"lines":lines,"evidence":ev,"reference":plan.reference,"planned":plan.runs,"cap":plan.seconds,"started":started});if err!=nil {t.Fatal(err)}
+ if err=os.WriteFile(filepath.Join(out,"result"),b,0600);err!=nil {t.Fatal(err)}
+}

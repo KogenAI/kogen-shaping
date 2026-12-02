@@ -395,6 +395,16 @@ func controlsReal(t *testing.T, c controlsCandidate) (*shpFx, *shaping) {
 		return propertyReport{property: name, request: request, kind: "kept", observable: true, scenarios: []string{scenario}}
 	}
 	sh.reviewProps = []propertyReport{prop("add keeps working", "add", "Add keeps working"), prop("sub keeps working", "sub", "Sub keeps working")}
+	// The qualification overlay owns both commands and their resources. Never
+	// derive isolation or capacity for other candidates from these test inputs.
+	if t.Name() == "TestTwoWitnessQualification" {
+		switch os.Getenv("PQ_CASE") {
+		case "pair", "red", "deadline":
+			sh.trialWrongPair = true
+			// Session debug writes can come from both arms; use a concurrent-safe writer.
+			sh.s.Stderr = os.Stderr
+		}
+	}
 	return f, sh
 }
 

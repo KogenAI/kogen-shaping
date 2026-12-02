@@ -792,6 +792,10 @@ type shaping struct {
 	controlRun   func(ctx context.Context, command, dir string, opts sys.Options) (sys.Result, error)
 	controlBound time.Duration
 
+	// Only trusted local fixture setup enables the two-witness trial. Project
+	// configuration and candidate contents cannot select this schedule.
+	trialWrongPair bool
+
 	retry        retryBudget
 	retryStopped bool
 	// referenceRefusal is true while the contract refusal being recorded is a reference failure;

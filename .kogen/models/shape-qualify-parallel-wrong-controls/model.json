@@ -1,0 +1,10 @@
+{
+  "None": false,
+  "Path": ".kogen/models/shape-qualify-parallel-wrong-controls/model.qnt",
+  "Invariants": [
+    "Safe"
+  ],
+  "Seed": "5",
+  "Samples": "50",
+  "Steps": "8"
+}
