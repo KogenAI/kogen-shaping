@@ -973,8 +973,15 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 	conversation := []any{map[string]any{"role": "user", "content": input}}
 	used := 0
 	for requests := 0; requests < contractRequestBound; requests++ {
+		offer := defs
+		if requests == contractRequestBound-1 {
+			// The final permitted request offers only the submit tool: a read here would have
+			// no later request to use its output.
+			offer = []any{def}
+			conversation = append(conversation, map[string]any{"role": "user", "content": "This is the final permitted request. Call " + submit + " now with your result, based on the evidence already collected."})
+		}
 		req := conversationRequest(provider.Request{
-			Role: ProviderRole(sh.role), Instructions: instructions, Input: conversation, Tools: defs,
+			Role: ProviderRole(sh.role), Instructions: instructions, Input: conversation, Tools: offer,
 			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 		}, cacheID)
 		if m, err := tools.Measure(sh.client.Body(req), req.Role); err != nil {
@@ -1003,6 +1010,10 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 				return nil, "the answer called other tools besides " + submit, nil
 			}
 			return calls[0].Args(), "", nil
+		}
+		if requests == contractRequestBound-1 {
+			// A read on the final request is not executed; the review ends incomplete below.
+			break
 		}
 		conversation = append(conversation, tools.Replay(resp.Items)...)
 		for _, c := range calls {
