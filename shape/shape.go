@@ -958,6 +958,11 @@ type shaping struct {
 	staticKept       *staticPreparedCopy
 	lastObservations string           // the readiness observations of that check; "" when green
 	readinessReview  *readinessReview // same-invocation proof awaiting acknowledgment
+	// readinessObservations are the completed readiness observations of this session, by
+	// candidate key; never persisted, and empty in a new session.
+	readinessObservations map[observationKey]observedReadiness
+	// readyToolchain is the toolchain identity the current observation was recorded under.
+	readyToolchain string
 
 	// providerErr, when set, ends a check that a provider error stopped (Refine's checks, which
 	// run through a shaping bound to its scratch checkout); nil: the shaping's own ending.
@@ -2400,10 +2405,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		// Any other result is not acknowledged and leaves the cheap refusals alone. A package the
 		// contract review already refused was ready, so it is not checked again.
 		if !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {
-			ready, path := sh.ready, sh.lastObservationsPath
+			ready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain
 			cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
 			sh.applyCertification(cert)
-			sh.ready, sh.lastObservationsPath, sh.lastFresh, sh.lastObservations = ready, path, false, ""
+			sh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, ""
 			if gate, problems, text, ok := readinessRefusal(err); ok {
 				cheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), text: text})
 			}

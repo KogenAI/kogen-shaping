@@ -26,6 +26,7 @@ type certification struct {
 	path         string        // the observations file, relative to the checkout
 	observations string        // the observations of a failing result
 	fresh        bool          // the observations were written
+	toolchain    string        // the toolchain identity the observation was recorded under
 }
 
 // gateEffects are the changes of shaping state that the readiness gates make while a readiness
@@ -238,15 +239,54 @@ func (sh *shaping) applyCertification(c certification) {
 	if c.ready == nil {
 		return
 	}
-	sh.ready, sh.lastObservationsPath = c.ready, c.path
+	sh.ready, sh.lastObservationsPath, sh.readyToolchain = c.ready, c.path, c.toolchain
 	if c.fresh {
 		sh.lastFresh = true
 		sh.lastObservations = c.observations
 	}
 }
 
+// observationKey identifies a candidate whose completed readiness observation this session can
+// reuse: the candidate tree hash, the base head, the acceptance feature digest and the toolchain
+// identity. A change of any one of the four is a miss.
+type observationKey struct {
+	tree      string
+	head      string
+	features  string
+	toolchain string
+}
+
+// observedReadiness is a completed observation of this session: the Ready result, the retained
+// observation path writeObservation wrote, and the submission number that recorded it.
+type observedReadiness struct {
+	ready *verify.Ready
+	path  string
+	round int
+}
+
+// reuseKey is the observation key of the package on disk. The toolchain identity is the go
+// version output and the node version output.
+func (sh *shaping) reuseKey(ctx context.Context) (observationKey, error) {
+	head := sh.repo.Head()
+	tree, err := sh.repo.Tree(head, nil)
+	if err != nil {
+		return observationKey{}, err
+	}
+	var toolchain strings.Builder
+	for _, command := range []string{"go version", "node --version"} {
+		res, err := sh.s.RunContext(ctx, command, sh.root, sys.Options{})
+		if err != nil {
+			return observationKey{}, err
+		}
+		fmt.Fprintf(&toolchain, "%s\n%s\n", command, res.Output)
+	}
+	return observationKey{tree: tree, head: head, features: project.Hash(sh.root, []string{project.FeaturePath(sh.slug)}), toolchain: toolchain.String()}, nil
+}
+
 // certify observes readiness of the package on disk with rd. It changes no shaping state: the
-// caller applies the result. With effects, the gates leave their state changes there.
+// caller applies the result. With effects, the gates leave their state changes there. A completed
+// observation of an identical candidate earlier in this session is reused instead of checked
+// again; only a fresh observation is recorded for reuse.
 func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readiness, fx *gateEffects) (certification, error) {
 	if _, err := project.SourceComparison(sh.root, sh.slug); err != nil {
 		return certification{}, err
@@ -260,11 +300,29 @@ func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readi
 			return certification{}, e
 		}
 	}
-	if sh.ready != nil && rd.Current(sh.s, sh.slug, sh.ready) {
+	key, err := sh.reuseKey(ctx)
+	if err != nil {
+		return certification{}, err
+	}
+	if sh.ready != nil && key.toolchain == sh.readyToolchain && rd.Current(sh.s, sh.slug, sh.ready) {
 		return certification{text: "accepted: unchanged checked observations acknowledged", out: outcome{kind: outReady}}, nil
 	}
+	if obs, ok := sh.readinessObservations[key]; ok {
+		sh.progress(fmt.Sprintf("kogen: reusing the readiness observation of round %d", obs.round))
+		// The reused observation is the fresh one replayed: the same result, path, observations,
+		// text and outcome, so the gates that follow a completed observation behave unchanged.
+		// Only rd.Check and the observation write are skipped.
+		c := certification{ready: obs.ready, path: obs.path, fresh: true, toolchain: key.toolchain}
+		if obs.ready.Failures() {
+			c.observations = verify.Observations(sh.slug, obs.ready, filepath.Join(sh.root, obs.path))
+			c.text, c.out = verify.Acknowledgment(sh.slug, obs.ready, filepath.Join(sh.root, obs.path)), outcome{kind: outObservations}
+		} else {
+			c.text, c.out = "accepted: the Intent is ready", outcome{kind: outReady}
+		}
+		return c, nil
+	}
 	var ready *verify.Ready
-	err := sh.ev.Timed("readiness", func() error {
+	err = sh.ev.Timed("readiness", func() error {
 		var err error
 		ready, err = rd.Check(ctx, sh.s, sh.slug)
 		return err
@@ -272,13 +330,17 @@ func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readi
 	if err != nil {
 		return certification{}, err
 	}
-	c := certification{ready: ready}
+	c := certification{ready: ready, toolchain: key.toolchain}
 	path, observations, err := sh.writeObservation(ready, "")
 	c.path = path
 	if err != nil {
-		return c, err
+		return certification{}, err
 	}
 	c.fresh = true
+	if sh.readinessObservations == nil {
+		sh.readinessObservations = map[observationKey]observedReadiness{}
+	}
+	sh.readinessObservations[observationKey{tree: ready.CandidateTree, head: ready.Head, features: key.features, toolchain: key.toolchain}] = observedReadiness{ready: ready, path: path, round: sh.submissions}
 	if ready.Failures() {
 		c.observations = observations
 		c.text, c.out = verify.Acknowledgment(sh.slug, ready, filepath.Join(sh.root, c.path)), outcome{kind: outObservations}

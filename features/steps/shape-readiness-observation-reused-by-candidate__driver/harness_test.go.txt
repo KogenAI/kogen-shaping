@@ -1,0 +1,281 @@
+package shape
+
+// Acceptance harness of shape-readiness-observation-reused-by-candidate. The steps file copies it into
+// the shape package's tests through a Go overlay as shape/rro_acceptance_test.go (a path that never
+// exists in the repository). Every test certifies packages of a fixture shaping session round by
+// round, through certify and applyCertification of the existing fixture (its accept.sh is the
+// readiness stub and counts its starts in the trace file), and writes its observation as JSON to
+// RRO_OUT. It uses only seams that exist today. The test binary runs one test per process, so the
+// stub PATH is set for the whole process as well as for the fixture session.
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+type rroPkg struct {
+	step      string // appended to the steps file
+	feature   string // appended to the feature file
+	goVersion string
+}
+
+type rroRound struct {
+	Round       int      `json:"round"`
+	Session     int      `json:"session"`
+	Ran         bool     `json:"ran"`
+	Kind        string   `json:"kind"`
+	Err         string   `json:"err"`
+	Text        string   `json:"text"`
+	Obs         string   `json:"obs"`
+	ObsText     string   `json:"obs_text"`
+	Stderr      string   `json:"stderr"`
+	NewFiles    []string `json:"new_files"`
+	FilesBefore int      `json:"files_before"`
+}
+
+type rroRun struct {
+	t       *testing.T
+	f       *shpFx
+	sh      *shaping
+	stub    string
+	session int
+	rounds  []rroRound
+}
+
+// rroCp stands in for cp on PATH: while the file slow exists it sleeps before copying the
+// acceptance report, which makes the acceptance command outlast the shortened deadline.
+const rroCp = "#!/bin/sh\ncase \"$*\" in *\"/report \"*) if [ -f \"$(dirname \"$0\")/slow\" ]; then sleep 30; fi;; esac\nexec /bin/cp \"$@\"\n"
+
+func rroNew(t *testing.T) *rroRun {
+	t.Helper()
+	f := newShpFx(t)
+	stub := t.TempDir()
+	for name, body := range map[string]string{
+		"go":        "#!/bin/sh\ncat \"$(dirname \"$0\")/goversion\"\n",
+		"goversion": "go version go1.0.0 linux/amd64\n",
+		"cp":        rroCp,
+	} {
+		mode := os.FileMode(0o755)
+		if name == "goversion" {
+			mode = 0o644
+		}
+		if err := os.WriteFile(filepath.Join(stub, name), []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := os.Getenv("PATH")
+	f.Env = append(f.Env, "PATH="+stub+":"+old)
+	if err := os.Setenv("PATH", stub+":"+old); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Setenv("PATH", old) })
+	_, restore := verify.ContractShapeAcceptanceDeadline(5 * time.Second)
+	t.Cleanup(restore)
+	r := &rroRun{t: t, f: f, stub: stub}
+	r.newSession()
+	return r
+}
+
+// slow makes the acceptance command outlast the deadline (on) or not (off).
+func (r *rroRun) slow(on bool) {
+	r.t.Helper()
+	p := filepath.Join(r.stub, "slow")
+	if on {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			r.t.Fatal(err)
+		}
+	} else {
+		_ = os.Remove(p)
+	}
+}
+
+// newSession starts a separate shaping session on the same project.
+func (r *rroRun) newSession() {
+	r.t.Helper()
+	r.session++
+	r.f.newSession()
+	r.sh = r.f.shaping()
+	r.sh.request = "Add calc.is_even(n)."
+	r.sh.role = r.sh.cfg.Models["shape"]
+	r.sh.rd = &verify.Readiness{Root: r.f.Root, Repo: r.f.Repo, Config: r.sh.cfg, Tools: fixtureTools(r.f.S), Evidence: r.sh.ev, BoundShapeAcceptance: true}
+}
+
+func (r *rroRun) tree() map[string]bool {
+	seen := map[string]bool{}
+	_ = filepath.WalkDir(r.f.Root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return fs.SkipDir
+		}
+		if !d.IsDir() {
+			rel, _ := filepath.Rel(r.f.Root, p)
+			seen[rel] = true
+		}
+		return nil
+	})
+	return seen
+}
+
+func (r *rroRun) observationFiles() int {
+	m, _ := filepath.Glob(filepath.Join(r.f.Root, ".kogen/local/shaping", shpSlug, "observations-*.txt"))
+	return len(m)
+}
+
+func (r *rroRun) traceLines() int {
+	b, _ := os.ReadFile(filepath.Join(r.f.Aux, "trace"))
+	return strings.Count(string(b), "\n")
+}
+
+// round writes the package to the checkout, certifies it as the next submission and records what
+// the round printed, started and wrote.
+func (r *rroRun) round(p rroPkg) {
+	r.t.Helper()
+	r.f.write(".kogen/intents/"+shpSlug+"/intent.md", shpScopedIntentMD)
+	r.f.write(".kogen/intents/"+shpSlug+"/acceptance.feature", shpFeature+p.feature)
+	r.f.write("features/steps/is-even__steps.js", shpSteps+p.step)
+	gv := p.goVersion
+	if gv == "" {
+		gv = "go version go1.0.0 linux/amd64"
+	}
+	if err := os.WriteFile(filepath.Join(r.stub, "goversion"), []byte(gv+"\n"), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	before, traceBefore, errBefore := r.tree(), r.traceLines(), r.f.Stderr.Len()
+	filesBefore := r.observationFiles()
+	r.sh.submissions++
+	c, err := r.sh.certify(context.Background(), nil, r.sh.rd, nil)
+	r.sh.applyCertification(c)
+	rec := rroRound{Round: len(r.rounds) + 1, Session: r.session, FilesBefore: filesBefore}
+	rec.Ran = r.traceLines() > traceBefore
+	rec.Stderr = r.f.Stderr.String()[errBefore:]
+	switch {
+	case err != nil:
+		rec.Kind, rec.Err = "error", err.Error()
+		if e, ok := sys.AsError(err); ok {
+			rec.Err = e.Detail + "\n" + strings.Join(e.Lines, "\n")
+		}
+	case c.out.kind == outObservations:
+		rec.Kind = "observations"
+	case c.out.kind == outReady:
+		rec.Kind = "ready"
+	default:
+		rec.Kind = "other"
+	}
+	rec.Text, rec.Obs = c.text, r.sh.lastObservationsPath
+	if rec.Obs != "" && err == nil {
+		if b, rerr := os.ReadFile(filepath.Join(r.f.Root, rec.Obs)); rerr == nil {
+			rec.ObsText = string(b)
+		}
+	}
+	rec.NewFiles = []string{}
+	for p := range r.tree() {
+		if !before[p] {
+			rec.NewFiles = append(rec.NewFiles, p)
+		}
+	}
+	sort.Strings(rec.NewFiles)
+	r.rounds = append(r.rounds, rec)
+}
+
+func (r *rroRun) write() {
+	r.t.Helper()
+	out := os.Getenv("RRO_OUT")
+	if out == "" {
+		r.t.Fatal("shape-readiness-observation-reused-by-candidate: RRO_OUT must be set")
+	}
+	b, err := json.MarshalIndent(map[string]any{"rounds": r.rounds, "observation_files": r.observationFiles()}, "", "  ")
+	if err == nil {
+		err = os.WriteFile(out, b, 0o644)
+	}
+	if err != nil {
+		r.t.Fatalf("shape-readiness-observation-reused-by-candidate: writing the observation: %v", err)
+	}
+}
+
+var (
+	rroA = rroPkg{}
+	rroB = rroPkg{step: "// package B\n"}
+)
+
+// TestRROReturn: A, then B, then A again, byte-identical.
+func TestRROReturn(t *testing.T) {
+	r := rroNew(t)
+	r.round(rroA)
+	r.round(rroB)
+	r.round(rroA)
+	r.write()
+}
+
+// TestRROMissSource: A, then A with one changed source byte.
+func TestRROMissSource(t *testing.T) {
+	r := rroNew(t)
+	r.round(rroA)
+	r.round(rroPkg{step: "// x\n"})
+	r.write()
+}
+
+// TestRROMissFeature: A, then A with only the acceptance feature file changed.
+func TestRROMissFeature(t *testing.T) {
+	r := rroNew(t)
+	r.round(rroA)
+	r.round(rroPkg{feature: "# changed feature\n"})
+	r.write()
+}
+
+// TestRROMissToolchain: A, then A with another go version output.
+func TestRROMissToolchain(t *testing.T) {
+	r := rroNew(t)
+	r.round(rroA)
+	r.round(rroPkg{goVersion: "go version go9.9.9 linux/amd64"})
+	r.write()
+}
+
+// TestRROIncomplete: package A every time. Round 1 times out (the acceptance command outlasts the
+// shortened deadline), round 2 is unavailable (the acceptance runner leaves no report), round 3
+// works.
+func TestRROIncomplete(t *testing.T) {
+	r := rroNew(t)
+	report := filepath.Join(r.f.Aux, "report")
+	r.slow(true)
+	r.round(rroA)
+	r.slow(false)
+	if err := os.Rename(report, report+".off"); err != nil {
+		t.Fatal(err)
+	}
+	r.round(rroA)
+	if err := os.Rename(report+".off", report); err != nil {
+		t.Fatal(err)
+	}
+	r.round(rroA)
+	r.write()
+}
+
+// TestRRORedOnce: package A, whose kept scenario is red, once.
+func TestRRORedOnce(t *testing.T) {
+	r := rroNew(t)
+	r.round(rroA)
+	r.write()
+}
+
+// TestRROSessions: session 1 certifies A, B and A again; session 2 certifies A once.
+func TestRROSessions(t *testing.T) {
+	r := rroNew(t)
+	r.round(rroA)
+	r.round(rroB)
+	r.round(rroA)
+	r.newSession()
+	r.round(rroA)
+	r.write()
+}
