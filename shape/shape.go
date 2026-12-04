@@ -911,19 +911,18 @@ type shaping struct {
 	contractRefused  map[string]contractConfirmed // package hash to the item lines of its refusal
 	contractLines    []string                     // the item lines of the last contract refusal
 
-	dropInvented            bool             // Shape drops an invented literal after its one rewrite was offered; Refine never does
-	inventedOffered         bool             // the one rewrite of an invented_contract finding was offered in this run
-	inventedKept            []inventedRecord // the normalized literal and scenario of each kept invented_contract finding
-	inventedDropped         []inventedRecord // the literals dropped in this run, with their submission numbers
-	requiredControls        []requiredControl
-	requiredControlsInvalid bool
-	reviewProps             []propertyReport // the properties of the last contract review that was complete; nil otherwise
-	lastGate                string           // the gate of the last refused submission
-	modelTime               time.Duration    // the time of the model request that produced the current submissions
-	timedAttempts           []timedAttempt   // every refused submission with its timings, oldest first
-	lastChecked             *timedAttempt    // the last submission when it was checked without a gate refusal, nil otherwise
-	contractRan             bool             // the contract review or confirmation ran in the current submission
-	lastRefusal             []string         // its problem lines as recorded in submission_refused
+	dropInvented     bool             // Shape drops an invented literal after its one rewrite was offered; Refine never does
+	inventedOffered  bool             // the one rewrite of an invented_contract finding was offered in this run
+	inventedKept     []inventedRecord // the normalized literal and scenario of each kept invented_contract finding
+	inventedDropped  []inventedRecord // the literals dropped in this run, with their submission numbers
+	requiredControls []requiredControl
+	reviewProps      []propertyReport // the properties of the last contract review that was complete; nil otherwise
+	lastGate         string           // the gate of the last refused submission
+	modelTime        time.Duration    // the time of the model request that produced the current submissions
+	timedAttempts    []timedAttempt   // every refused submission with its timings, oldest first
+	lastChecked      *timedAttempt    // the last submission when it was checked without a gate refusal, nil otherwise
+	contractRan      bool             // the contract review or confirmation ran in the current submission
+	lastRefusal      []string         // its problem lines as recorded in submission_refused
 	// unresolved are the refusals since the last submission answered with readiness failures.
 	unresolved []shapeRefusal
 	// refusedPackages maps the package of every refused files submission to the attempt that

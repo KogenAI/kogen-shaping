@@ -643,7 +643,6 @@ func (sh *shaping) contractCheck(ctx context.Context, hash, observations string)
 func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observations string, source contractReviewSource) (contractConfirmed, error) {
 	sh.reviewProps = nil
 	sh.requiredControls = nil
-	sh.requiredControlsInvalid = false
 	reviewPath := ""
 	if sh.ready != nil && observations != "" {
 		reviewPath = sh.lastObservationsPath
@@ -769,7 +768,11 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	if why == "" {
 		var rest map[string]any
 		if raw, exists := args["required_controls"]; exists {
-			sh.requiredControls, sh.requiredControlsInvalid = parseRequiredControls(raw, source.request, project.IntentMDPath(sh.slug), string(intentBytes))
+			var dropped []string
+			sh.requiredControls, dropped = parseRequiredControls(raw, source.request, project.IntentMDPath(sh.slug), string(intentBytes))
+			if len(dropped) > 0 {
+				sh.ev.Record(map[string]any{"event": "required_controls_dropped", "package": hash, "reasons": dropped})
+			}
 			copyArgs := make(map[string]any, len(args))
 			for k, v := range args {
 				if k != "required_controls" {
@@ -785,7 +788,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 			why = "invalid " + SubmitContractReviewTool + " payload: " + why
 		}
 	}
-	if why != "" && !sh.requiredControlsInvalid {
+	if why != "" {
 		return incomplete(why, 0, 0, nil, nil)
 	}
 	sh.reviewProps = props
@@ -1130,16 +1133,33 @@ func keptAssertionFailures(ready *verify.Ready, kept map[string]bool) map[keptSc
 // requiredControl records a requirement grounded in the exact review inputs.
 type requiredControl struct{ names []string }
 
-func parseRequiredControls(raw any, request, intentPath, intent string) ([]requiredControl, bool) {
+// normalizeQuoteText drops backticks and collapses every run of whitespace to one space.
+func normalizeQuoteText(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ")
+}
+
+// parseRequiredControls keeps the entries grounded in the exact review inputs and reports why
+// each other one was dropped. An entry that is not grounded is no request obligation, and the
+// shaper cannot repair the reviewer's output, so a malformed entry never refuses a submission.
+func parseRequiredControls(raw any, request, intentPath, intent string) ([]requiredControl, []string) {
 	list, ok := raw.([]any)
 	if !ok {
-		return nil, true
+		return nil, nil
 	}
 	var out []requiredControl
-	for _, item := range list {
+	var dropped []string
+	short := func(s string) string {
+		s = normalizeQuoteText(s)
+		if r := []rune(s); len(r) > 60 {
+			return string(r[:60]) + "..."
+		}
+		return s
+	}
+	for i, item := range list {
 		m, ok := item.(map[string]any)
 		if !ok || !exactKeys(m, "path", "quote", "names") {
-			return nil, true
+			dropped = append(dropped, fmt.Sprintf("entry %d: not an object with exactly path, quote, names", i))
+			continue
 		}
 		path, p := m["path"].(string)
 		quote, q := m["quote"].(string)
@@ -1149,30 +1169,51 @@ func parseRequiredControls(raw any, request, intentPath, intent string) ([]requi
 		} else if path == intentPath {
 			source = intent
 		}
-		if !p || !q || strings.TrimSpace(quote) == "" || !strings.Contains(source, quote) {
-			return nil, true
+		if !p || !q || strings.TrimSpace(quote) == "" {
+			dropped = append(dropped, fmt.Sprintf("entry %d: path or quote missing or not a string", i))
+			continue
 		}
-		var names []string
+		exact := strings.Contains(source, quote)
+		normQuote := normalizeQuoteText(quote)
+		if !exact && (normQuote == "" || !strings.Contains(normalizeQuoteText(source), normQuote)) {
+			dropped = append(dropped, fmt.Sprintf("quote %q: not found in %s", short(quote), path))
+			continue
+		}
+		var given []string
 		switch ns := m["names"].(type) {
 		case []any:
 			for _, n := range ns {
 				name, ok := n.(string)
-				if !ok || strings.TrimSpace(name) == "" || !strings.Contains(quote, name) {
-					return nil, true
+				if !ok {
+					dropped = append(dropped, fmt.Sprintf("quote %q: a name is not a string", short(quote)))
+					continue
 				}
-				names = append(names, name)
+				given = append(given, name)
 			}
 		case []string:
-			for _, name := range ns {
-				if strings.TrimSpace(name) == "" || !strings.Contains(quote, name) {
-					return nil, true
-				}
-				names = append(names, name)
-			}
+			given = ns
 		default:
-			return nil, true
+			dropped = append(dropped, fmt.Sprintf("quote %q: names is not a list", short(quote)))
+			continue
+		}
+		var names []string
+		for _, name := range given {
+			switch {
+			case strings.TrimSpace(name) == "":
+				dropped = append(dropped, fmt.Sprintf("quote %q: empty name", short(quote)))
+			case exact && strings.Contains(quote, name):
+				names = append(names, name)
+			case strings.Contains(normQuote, normalizeQuoteText(name)) && normalizeQuoteText(name) != "":
+				names = append(names, normalizeQuoteText(name))
+			default:
+				dropped = append(dropped, fmt.Sprintf("name %q: not contained in quote %q", short(name), short(quote)))
+			}
+		}
+		if len(given) > 0 && len(names) == 0 {
+			dropped = append(dropped, fmt.Sprintf("quote %q: no names left", short(quote)))
+			continue
 		}
 		out = append(out, requiredControl{names})
 	}
-	return out, false
+	return out, dropped
 }

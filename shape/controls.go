@@ -1147,7 +1147,7 @@ func wrongHeadline(n int, slug string, seconds int) string {
 // controls.json, for the checked properties of the review. It returns the refusal, empty when
 // the candidate may go on. It makes no model request.
 func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (contractConfirmed, error) {
-	if sh.ready == nil || (len(sh.reviewProps) == 0 && len(sh.requiredControls) == 0 && !sh.requiredControlsInvalid) {
+	if sh.ready == nil || (len(sh.reviewProps) == 0 && len(sh.requiredControls) == 0) {
 		return contractConfirmed{}, nil
 	}
 	featureBytes, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))
@@ -1159,7 +1159,7 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 		return contractConfirmed{}, err
 	}
 	props := sh.checkedControlProps(scenarios)
-	if len(props) == 0 && len(sh.requiredControls) == 0 && !sh.requiredControlsInvalid {
+	if len(props) == 0 && len(sh.requiredControls) == 0 {
 		return contractConfirmed{}, nil
 	}
 	intent, err := project.ReadIntent(sh.root, sh.slug, nil)
@@ -1174,7 +1174,7 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 	if raw, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), "controls.json")); err == nil {
 		var top map[string]any
 		if json.Unmarshal(raw, &top) == nil {
-			if reason, problems, isDeferred := controlsDeferral(top); isDeferred && len(problems) == 0 && len(sh.requiredControls) == 0 && !sh.requiredControlsInvalid {
+			if reason, problems, isDeferred := controlsDeferral(top); isDeferred && len(problems) == 0 && len(sh.requiredControls) == 0 {
 				sh.ev.Record(map[string]any{"event": "wrong_implementation_check", "package": hash, "result": "deferred", "runs": 0,
 					"seconds": 0, "problems": []string{}, "controls": "deferred", "controls_reason": reason})
 				return contractConfirmed{}, nil
@@ -1399,13 +1399,10 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		return nil, nil, plan, err
 	}
 	if len(lines) > 0 {
-		if len(sh.requiredControls) > 0 || sh.requiredControlsInvalid {
+		if len(sh.requiredControls) > 0 {
 			lines = append([]string{"- required executable controls: supply and preflight the required controls"}, lines...)
 		}
 		return lines, []controlsEvidence{}, plan, nil
-	}
-	if sh.requiredControlsInvalid {
-		return []string{"- required executable controls: the contract review obligation is malformed or ungrounded"}, []controlsEvidence{}, plan, nil
 	}
 	if cf.deferred != "" {
 		if len(sh.requiredControls) > 0 {
@@ -1542,7 +1539,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				continue
 			}
 			if result.patch != nil {
-				if len(sh.requiredControls) > 0 || sh.requiredControlsInvalid {
+				if len(sh.requiredControls) > 0 {
 					*started--
 				}
 				who, tail := "the correct implementation", ""

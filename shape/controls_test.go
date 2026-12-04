@@ -1311,14 +1311,14 @@ func TestRequiredControlsWithoutCountedProperties(t *testing.T) {
 			t.Fatalf("result %+v: %v", result, err)
 		}
 	})
-	t.Run("ungrounded obligation cannot defer", func(t *testing.T) {
+	t.Run("no obligation left after ungrounded ones are dropped", func(t *testing.T) {
 		c := base
 		c.raw = `{"deferred":"too large"}`
 		_, sh := controlsReal(t, c)
 		sh.reviewProps = nil
-		sh.requiredControlsInvalid = true
+		sh.requiredControls, _ = parseRequiredControls([]any{map[string]any{"path": "<request>", "quote": "nowhere", "names": []any{}}}, "request", "intent.md", "intent")
 		result, err := sh.wrongImplementationCheck(context.Background(), "h")
-		if err != nil || !strings.Contains(strings.Join(result.wrong, " "), "ungrounded") {
+		if err != nil || strings.Contains(strings.Join(result.wrong, " "), "malformed or ungrounded") {
 			t.Fatalf("result %+v: %v", result, err)
 		}
 	})

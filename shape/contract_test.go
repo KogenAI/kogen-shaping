@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -396,23 +397,38 @@ func TestShapeMixedBlockedReportNamesOnlyUnprotectedPathsAndTheCorrectedReportIs
 func TestRequiredControlsGrounding(t *testing.T) {
 	request := "Supply and preflight controls for this package."
 	intent := "Preflight the named control one."
+	entry := func(path, quote string, names ...any) map[string]any {
+		return map[string]any{"path": path, "quote": quote, "names": names}
+	}
 	for _, tc := range []struct {
 		name    string
 		raw     any
-		invalid bool
-		count   int
+		want    [][]string
+		dropped int
 	}{
-		{"request", []any{map[string]any{"path": "<request>", "quote": request, "names": []any{}}}, false, 1},
-		{"intent", []any{map[string]any{"path": "intent.md", "quote": intent, "names": []any{"one"}}}, false, 1},
-		{"none", []any{}, false, 0},
-		{"ungrounded", []any{map[string]any{"path": "<request>", "quote": intent, "names": []any{}}}, true, 0},
-		{"malformed", []any{map[string]any{"path": "<request>", "quote": request, "names": "one"}}, true, 0},
-		{"name outside quote", []any{map[string]any{"path": "intent.md", "quote": "Preflight the named control", "names": []any{"one"}}}, true, 0},
+		{"request", []any{entry("<request>", request)}, [][]string{nil}, 0},
+		{"intent", []any{entry("intent.md", intent, "one")}, [][]string{{"one"}}, 0},
+		{"none", []any{}, nil, 0},
+		{"whitespace differs", []any{entry("<request>", "Supply  and\npreflight controls")}, [][]string{nil}, 0},
+		{"backticks differ", []any{entry("intent.md", "Preflight the `named` control one", "named")}, [][]string{{"named"}}, 0},
+		{"ungrounded dropped, other kept", []any{entry("<request>", intent, "one"), entry("intent.md", intent, "one")}, [][]string{{"one"}}, 1},
+		{"malformed names dropped", []any{map[string]any{"path": "<request>", "quote": request, "names": "one"}}, nil, 1},
+		{"wrong keys dropped", []any{map[string]any{"path": "<request>", "quote": request}}, nil, 1},
+		{"not an object dropped", []any{"x"}, nil, 1},
+		{"name outside quote dropped with entry", []any{entry("intent.md", "Preflight the named control", "one")}, nil, 2},
+		{"bad name dropped, good kept", []any{entry("intent.md", intent, "one", "", "zzz")}, [][]string{{"one"}}, 2},
+		{"not a list", "x", nil, 0},
+		{"null", nil, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, invalid := parseRequiredControls(tc.raw, request, "intent.md", intent)
-			if invalid != tc.invalid || len(got) != tc.count {
-				t.Fatalf("got %v invalid %v", got, invalid)
+			got, dropped := parseRequiredControls(tc.raw, request, "intent.md", intent)
+			if len(got) != len(tc.want) || len(dropped) != tc.dropped {
+				t.Fatalf("got %v dropped %v", got, dropped)
+			}
+			for i := range got {
+				if !slices.Equal(got[i].names, tc.want[i]) {
+					t.Fatalf("entry %d: got %v want %v", i, got[i].names, tc.want[i])
+				}
 			}
 		})
 	}
