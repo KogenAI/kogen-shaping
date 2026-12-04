@@ -887,8 +887,12 @@ func controlsFirstLine(message string) string {
 var controlsFrameLocation = regexp.MustCompile(`^(.*):(\d+):(\d+)$`)
 
 // controlsFrame is the location the first stack frame of a stack trace names, relative to the
-// copy when it is under it, and whether it is one of the step files.
+// copy when it is under it, and whether it is one of the step files. Frames inside Node itself
+// (node:internal/..., node:assert) are passed over: a step that constructs its own AssertionError
+// gets a stack whose first frame is Node's AssertionError constructor, with the step file next.
+// When every frame is inside Node, the first one is the location and it is not a step file.
 func controlsFrame(stack string, roots, stepFiles []string) (location string, inStepFile bool) {
+	first := ""
 	for _, l := range strings.Split(stack, "\n") {
 		frame, ok := strings.CutPrefix(strings.TrimLeft(l, " \t"), "at ")
 		if !ok {
@@ -905,6 +909,12 @@ func controlsFrame(stack string, roots, stepFiles []string) (location string, in
 		if m := controlsFrameLocation.FindStringSubmatch(frame); m != nil {
 			file, tail = m[1], ":"+m[2]+":"+m[3]
 		}
+		if strings.HasPrefix(file, "node:") {
+			if first == "" {
+				first = file + tail
+			}
+			continue
+		}
 		for _, root := range roots {
 			if rel, ok := strings.CutPrefix(file, root+string(filepath.Separator)); ok {
 				file = rel
@@ -912,6 +922,9 @@ func controlsFrame(stack string, roots, stepFiles []string) (location string, in
 			}
 		}
 		return file + tail, slices.Contains(stepFiles, file)
+	}
+	if first != "" {
+		return first, false
 	}
 	return "an unknown location", false
 }
