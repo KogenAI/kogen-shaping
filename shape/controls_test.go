@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-verification/verify"
@@ -849,6 +850,44 @@ func TestWrongImplementationCheckReturnsAnErrorWhenSetupFails(t *testing.T) {
 	err := controlsInfraStops(t, f, sh)
 	if want := `setup command "exit 3" exited with status 3`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %v, want %s", err, want)
+	}
+}
+
+func TestWrongImplementationCheckRefusesAWrongImplementationWhoseSetupFails(t *testing.T) {
+	f, sh := controlsReal(t, controlsInfraCandidate())
+	// Only the "add removed" calc.js lacks the add case, so only its setup fails.
+	setup := `grep -q "'add'" calc.js || { echo "fetching idna 7.1.0"; echo "could not resolve idna 7.1.0"; exit 1; }`
+	sh.cfg.Setup = []string{setup}
+	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	want := fmt.Sprintf(`- controls.json: wrong implementation "add removed" could not be set up: setup command %q exited with status 1 (fetching idna 7.1.0 / could not resolve idna 7.1.0); choose a wrong implementation that installs and runs, so the acceptance itself rejects it`, setup)
+	if len(confirmed.wrong) != 1 || confirmed.wrong[0] != want {
+		t.Fatalf("wrong = %q, want %q", confirmed.wrong, want)
+	}
+	if strings.Contains(f.Stderr.String(), "internal_error") || strings.Count(f.Stderr.String(), "wrong-implementation check: run ") != 2 {
+		t.Fatalf("progress %s", f.Stderr.String())
+	}
+	events := shpNamed(f.events(), "wrong_implementation_check")
+	if len(events) != 1 || events[0]["result"] != "refused" {
+		t.Fatalf("events = %v", events)
+	}
+}
+
+func TestControlsSetupLineQuotesTheLastLinesOfOutput(t *testing.T) {
+	impl := `wrong implementation "w"`
+	got := controlsSetupLine(impl, &controlsSetupError{command: "mix deps.get", status: 1, output: "a\n\nb\nc\nd\ne\nf\n"})
+	want := `- controls.json: wrong implementation "w" could not be set up: setup command "mix deps.get" exited with status 1 (b / c / d / e / f); choose a wrong implementation that installs and runs, so the acceptance itself rejects it`
+	if got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	if got := controlsSetupLine(impl, &controlsSetupError{command: "x", status: 2}); strings.Contains(got, "(") {
+		t.Fatalf("no output quoted: %q", got)
+	}
+	got = controlsSetupLine(impl, &controlsSetupError{command: "x", status: 2, output: strings.Repeat("é", 1000)})
+	if !strings.Contains(got, "(...é") || !utf8.ValidString(got) {
+		t.Fatalf("long output not cut on a rune boundary: %q", got)
 	}
 }
 

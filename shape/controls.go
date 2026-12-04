@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
@@ -702,6 +703,38 @@ type controlsSetupError struct {
 
 func (e *controlsSetupError) Error() string {
 	return fmt.Sprintf("setup command %q exited with status %d", e.command, e.status)
+}
+
+// controlsSetupTailLines and controlsSetupTailBytes bound the setup output a setup line quotes.
+const (
+	controlsSetupTailLines = 5
+	controlsSetupTailBytes = 600
+)
+
+// controlsSetupLine is the problem line of a wrong implementation whose setup failed: the
+// command, its status and the last nonblank lines of its output on one line.
+func controlsSetupLine(impl string, e *controlsSetupError) string {
+	var shown []string
+	for _, l := range strings.Split(e.output, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			shown = append(shown, l)
+		}
+	}
+	if len(shown) > controlsSetupTailLines {
+		shown = shown[len(shown)-controlsSetupTailLines:]
+	}
+	tail := strings.Join(shown, " / ")
+	if len(tail) > controlsSetupTailBytes {
+		cut := len(tail) - controlsSetupTailBytes
+		for cut < len(tail) && !utf8.RuneStart(tail[cut]) {
+			cut++
+		}
+		tail = "..." + tail[cut:]
+	}
+	if tail != "" {
+		tail = " (" + tail + ")"
+	}
+	return fmt.Sprintf("- controls.json: %s could not be set up: %s%s; choose a wrong implementation that installs and runs, so the acceptance itself rejects it", impl, e.Error(), tail)
 }
 
 // controlsExec is what runs the acceptance of a tree: the copy it runs in, the project's
@@ -1488,7 +1521,15 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			a, index := &arms[j], i+j
 			result := a.result
 			if a.err != nil {
-				return nil, nil, plan, a.err
+				var setup *controlsSetupError
+				if index == 0 || !errors.As(a.err, &setup) {
+					return nil, nil, plan, a.err
+				}
+				// A wrong implementation that cannot be set up was not rejected by the
+				// acceptance, so it is not evidence; the shaper must choose another one.
+				patchLines = append(patchLines, controlsSetupLine(a.impl, setup))
+				runs = append(runs, result)
+				continue
 			}
 			if result.cutOff {
 				cutOff = true
