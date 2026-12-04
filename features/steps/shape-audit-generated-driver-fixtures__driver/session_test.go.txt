@@ -1,0 +1,71 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-coordinator/git"
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+func TestGeneratedDriverFixtureReadiness(t *testing.T) {
+	base := os.Getenv("DRIVER_FIXTURE_DIR")
+	if base == "" {
+		t.Fatal("DRIVER_FIXTURE_DIR not supplied")
+	}
+	const slug = "driver-fixture"
+	for _, id := range []string{"billing", "export", "good"} {
+		root := filepath.Join(base, id, "repo")
+		out := filepath.Dir(root)
+		for _, args := range [][]string{{"init", "-q"}, {"add", "app.cjs", "run.sh", ".gitignore", ".kogen/project.yaml"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + out, "commit", "-qm", "untouched application"}} {
+			c := exec.Command("git", args...)
+			c.Dir = root
+			if b, err := c.CombinedOutput(); err != nil {
+				t.Fatalf("%s: git %v: %v: %s", id, args, err, b)
+			}
+		}
+		cfg, err := project.LoadConfig(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := sys.NewWith(append(os.Environ(), "DRIVER_FIXTURE_OUT="+out), root)
+		s.Stderr = io.Discard
+		repo := git.New(root, s.Env)
+		ev, err := NewEvidence(filepath.Join(root, ".kogen/local/shaping", slug), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd := &verify.Readiness{Root: root, Repo: repo, Config: cfg, Tools: fixtureTools(s), Evidence: ev, BoundShapeAcceptance: true}
+		sh := &shaping{root: root, repo: repo, slug: slug, cfg: cfg, s: s, rd: rd, ev: ev, submissions: 1}
+		rd.Gate = func(ready *verify.Ready) error {
+			if err := readinessGate(ready); err != nil {
+				return err
+			}
+			return sh.preparationGate(ready)
+		}
+		// Use Shape's actual readiness path; do not enter the Shape conversation.
+		c, err := sh.joinReadiness(context.Background(), nil, nil, "")
+		if err != nil {
+			t.Fatalf("%s: readiness: %v", id, err)
+		}
+		if err := ev.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		_, receiptErr := os.Stat(filepath.Join(root, ".kogen/local/readiness", slug+".json"))
+		receipt := map[string]any{"accounted_red": c.fresh && c.out.kind == outObservations && c.ready != nil && c.ready.Failures(), "receipt": receiptErr == nil}
+		b, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "outcome.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

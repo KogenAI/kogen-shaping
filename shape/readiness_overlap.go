@@ -322,11 +322,14 @@ func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readi
 		return c, nil
 	}
 	var ready *verify.Ready
+	auditRD, auditFile, discardAudit := captureGeneratedDriverReport(rd)
+	defer discardAudit()
 	err = sh.ev.Timed("readiness", func() error {
 		var err error
-		ready, err = rd.Check(ctx, sh.s, sh.slug)
+		ready, err = auditRD.Check(ctx, sh.s, sh.slug)
 		return err
 	})
+	sh.reportGeneratedDriverAudit(rd.Evidence, auditFile)
 	if err != nil {
 		return certification{}, err
 	}
