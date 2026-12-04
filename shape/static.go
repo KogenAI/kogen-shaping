@@ -812,17 +812,29 @@ func reuseMeaning(outcome, record string) string {
 	return outcome
 }
 
+// staticRecordReused reports whether the recorded static result is the one approveStaticChecks
+// reuses for this exact package: version 1, the same head, candidate tree and digest, and a known
+// outcome. It returns that outcome; anything missing, malformed or mismatching is not reusable.
+func staticRecordReused(root, slug, head, tree, sha string) (string, bool) {
+	b, err := os.ReadFile(staticRecordPath(root, slug))
+	if err != nil {
+		return "", false
+	}
+	var rec staticRecord
+	if json.Unmarshal(b, &rec) == nil && rec.Version == 1 && rec.Head == head && rec.Tree == tree && rec.SHA256 == sha &&
+		slices.Contains([]string{staticChecked, staticUnknown, staticNone}, rec.Outcome) {
+		return rec.Outcome, true
+	}
+	return "", false
+}
+
 // approveStaticChecks is the gate in `kogen intent approve`: it reuses the result Shape recorded
 // for the identical package and otherwise runs the checks on the candidate tree of ready.
 func approveStaticChecks(ctx context.Context, s *sys.Session, in ApproveInput, repo *git.Repo, cfg *project.Config, ready *verify.Ready, sha string, cache *verify.BuildCache) error {
 	root, slug := repo.Dir, in.Slug
-	if b, err := os.ReadFile(staticRecordPath(root, slug)); err == nil {
-		var rec staticRecord
-		if json.Unmarshal(b, &rec) == nil && rec.Version == 1 && rec.Head == ready.Head && rec.Tree == ready.CandidateTree && rec.SHA256 == sha &&
-			slices.Contains([]string{staticChecked, staticUnknown, staticNone}, rec.Outcome) {
-			s.Progress("kogen: static checks: reusing the result recorded for this package (" + reuseMeaning(rec.Outcome, staticRecordPath(root, slug)) + ")")
-			return nil
-		}
+	if outcome, ok := staticRecordReused(root, slug, ready.Head, ready.CandidateTree, sha); ok {
+		s.Progress("kogen: static checks: reusing the result recorded for this package (" + reuseMeaning(outcome, staticRecordPath(root, slug)) + ")")
+		return nil
 	}
 	rd := &verify.Readiness{Root: root, Repo: repo, Config: cfg, Tools: in.Tools, Log: in.Log, Evidence: in.Evidence, Cache: cache}
 	run, err := newStaticGateRunner(s, repo, rd, cfg, root, slug, s.Progress).run(ctx, ready.Head, ready.CandidateTree, sha)

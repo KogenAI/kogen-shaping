@@ -1,0 +1,184 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// rcarrFx is the approve fixture with a second Intent `other` and a KOGEN_NODE wrapper that
+// logs one line per Node invocation. The step-binding scan starts one Node loader per pair of
+// step files (here exactly one), so the lines logged during a call are its live scans.
+type rcarrFx struct {
+	*approveFx
+	wrapper, counter string
+}
+
+type rcarrCall struct {
+	Exit     int      `json:"exit"`
+	Out      string   `json:"out"`
+	Err      string   `json:"err"`
+	Lines    []string `json:"lines"`
+	Scans    int      `json:"scans"`
+	Runs     int      `json:"runs"`
+	Approved bool     `json:"approved"`
+}
+
+const rcarrOwnSteps = "const {Then} = require('@cucumber/cucumber');\nThen('the candidate succeeds', function () {});\n"
+const rcarrOtherSteps = "const {Then} = require('@cucumber/cucumber');\nThen('other works', function () {});\n"
+const rcarrCollidingSteps = rcarrOtherSteps + "Then('the candidate succeeds', function () {});\n"
+
+func newRcarrFx(t *testing.T) *rcarrFx {
+	t.Helper()
+	f := &rcarrFx{approveFx: newApproveFx(t)}
+	f.wrapper, f.counter = filepath.Join(f.Aux, "node"), filepath.Join(f.Aux, "node-count")
+	script := "#!/bin/sh\necho x >> '" + f.counter + "'\nexec '" + os.Getenv("KOGEN_NODE") + "' \"$@\"\n"
+	if err := os.WriteFile(f.wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write("features/steps/fixture_steps.js", rcarrOwnSteps)
+	f.write(".kogen/intents/other/intent.md", strings.NewReplacer(
+		"features/steps/fixture_steps.js", "features/steps/other_steps.js",
+		".kogen/intents/fixture/", ".kogen/intents/other/",
+		"Slug: fixture", "Slug: other").Replace(approveIntentMD))
+	f.write(".kogen/intents/other/acceptance.feature", "Feature: Other\n  Scenario: Only\n    Then other works\n")
+	f.write("features/steps/other_steps.js", rcarrOtherSteps)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "second intent")
+	return f
+}
+
+// call runs one Approve; the fixture's own root is shown as <root> so that the observations of
+// two separate fixture repositories compare equal when the product behaved the same.
+func (f *rcarrFx) call(hash string) rcarrCall {
+	f.t.Helper()
+	os.Remove(f.counter)
+	before := f.runs()
+	s, out, _ := f.session()
+	exit, err := Approve(context.Background(), s, ApproveInput{Project: f.Root, Slug: approveSlug, Hash: hash,
+		Tools: verify.Tools{Node: f.wrapper, Cucumber: s.Getenv("KOGEN_CUCUMBER"), Quint: s.Getenv("KOGEN_QUINT")}})
+	root := func(text string) string { return strings.ReplaceAll(text, f.Root, "<root>") }
+	c := rcarrCall{Exit: exit, Out: root(out.String()), Runs: f.runs() - before, Approved: f.exists(".kogen/local/approvals/fixture.json")}
+	if err != nil {
+		c.Err = root(err.Error())
+		if e, ok := sys.AsError(err); ok {
+			for _, l := range e.Lines {
+				c.Lines = append(c.Lines, root(l))
+			}
+			c.Exit = e.Exit
+		}
+	}
+	b, _ := os.ReadFile(f.counter)
+	c.Scans = strings.Count(string(b), "x\n")
+	return c
+}
+
+// warm records the readiness and static receipts the way Shape's own checked card does, and
+// then shows the preview a user sees with the receipts current.
+func (f *rcarrFx) warm() (rcarrCall, rcarrCall) {
+	f.t.Helper()
+	first := f.call("")
+	if first.Exit != 5 {
+		f.t.Fatalf("warm card: %+v", first)
+	}
+	return first, f.call("")
+}
+
+func rcarrMarker(f *rcarrFx) map[string]any {
+	m := f.readApproval()
+	delete(m, "base")
+	delete(m, "approved_at")
+	return m
+}
+
+func TestReuseApprovalCardReceiptsHarness(t *testing.T) {
+	parallel(t)
+	obs := map[string]any{}
+	sha64 := regexp.MustCompile(`SHA-256: ([0-9a-f]{64})`)
+
+	// 1: preview then exact approval.
+	a := newRcarrFx(t)
+	warm, card := a.warm()
+	m := sha64.FindStringSubmatch(card.Out)
+	if m == nil {
+		t.Fatalf("no digest on the card:\n%s", card.Out)
+	}
+	obs["sha"] = m[1]
+	obs["warm"], obs["card"] = warm, card
+	exact := a.call(m[1])
+	obs["exact"] = exact
+	markerA := rcarrMarker(a)
+
+	// 3: the same exact approval without a preceding card.
+	c := newRcarrFx(t)
+	plain := c.call(c.sha())
+	obs["plain_exact"] = plain
+	obs["marker_after_card"], obs["marker_plain"] = markerA, rcarrMarker(c)
+
+	// 2: a collision after the preview.
+	b := newRcarrFx(t)
+	b.warm()
+	shaB := b.sha()
+	b.write("features/steps/other_steps.js", rcarrCollidingSteps)
+	obs["collision_after_preview"] = b.call(shaB)
+	d := newRcarrFx(t)
+	d.write("features/steps/other_steps.js", rcarrCollidingSteps)
+	obs["collision_plain"] = d.call(d.sha())
+
+	// 4: a wrong digest and a mismatched source binding (an existing marker pinning a receipt
+	// that is gone, which the exact approval refuses before readiness).
+	e := newRcarrFx(t)
+	e.warm()
+	obs["digest_after_card"] = e.call("deadbeef")
+	g := newRcarrFx(t)
+	obs["digest_plain"] = g.call("deadbeef")
+	src := func(card bool) map[string]any {
+		f := newRcarrFx(t)
+		if card {
+			f.warm()
+		} else {
+			f.call("")
+		}
+		marker := `{"slug":"fixture","sha256":"x","approver":"a","approved_at":"t","source_provenance":{"path":"` + filepath.Join(f.Root, "gone", "current.json") + `","sha256":"abc"}}`
+		f.write(".kogen/local/approvals/fixture.json", marker)
+		call := f.call(f.sha())
+		return map[string]any{"call": call, "marker_before": marker, "marker_after": f.read(".kogen/local/approvals/fixture.json")}
+	}
+	obs["source_after_card"], obs["source_plain"] = src(true), src(false)
+
+	// 5: stale, malformed and missing evidence.
+	damage := map[string]func(*rcarrFx){
+		"stale_readiness": func(f *rcarrFx) {
+			f.write("README.md", "changed\n")
+			f.git("add", "-A")
+			f.git("commit", "-qm", "readme")
+		},
+		"malformed_readiness": func(f *rcarrFx) { f.write(".kogen/local/readiness/fixture.json", "{") },
+		"missing_readiness":   func(f *rcarrFx) { os.Remove(filepath.Join(f.Root, ".kogen/local/readiness/fixture.json")) },
+		"malformed_static":    func(f *rcarrFx) { f.write(".kogen/local/static-checks/fixture.json", "{") },
+		"missing_static":      func(f *rcarrFx) { os.Remove(filepath.Join(f.Root, ".kogen/local/static-checks/fixture.json")) },
+	}
+	evidence := map[string]rcarrCall{}
+	for name, hurt := range damage {
+		f := newRcarrFx(t)
+		f.warm()
+		hurt(f)
+		evidence[name] = f.call("")
+	}
+	obs["evidence"] = evidence
+
+	b2, err := json.Marshal(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("RCARR_OUT"), b2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

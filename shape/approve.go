@@ -121,8 +121,13 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	if err := sharedStepCollision(root, slug, cfg); err != nil {
 		return 0, err
 	}
-	if err := bindingCollision(ctx, root, slug, s, in.Tools); err != nil {
-		return 0, err
+	// The no-hash card renders from the receipts Shape already recorded when they are exactly
+	// current, so only that call skips the live step-binding scan; every other call (including
+	// every exact-hash approval) scans once as before. A miss takes the checked path unchanged.
+	if prefix != "" || !approveCardReceiptsCurrent(s, in, repo, cfg, root, slug) {
+		if err := bindingCollision(ctx, root, slug, s, in.Tools); err != nil {
+			return 0, err
+		}
 	}
 	if err := approveQuestionsPending(root, slug); err != nil {
 		return 0, err
@@ -329,6 +334,32 @@ func pinnedBeforeRefresh(pinned, source, published *project.SourceRef) *project.
 		return pinned.Archived()
 	}
 	return pinned
+}
+
+// approveCardReceiptsCurrent reports whether the no-hash card can be rendered from the receipts
+// Shape already recorded, without the live step-binding scan: the recorded readiness is an exact
+// hit that rd.Current confirms (same checkout, base HEAD, package digest and candidate tree), the
+// recorded static result is one approveStaticChecks reuses for this exact package, and the source
+// still binds. Any error, mismatch or absence is a normal miss that takes the checked path. It runs
+// no readiness or static check and starts no Node process.
+func approveCardReceiptsCurrent(s *sys.Session, in ApproveInput, repo *git.Repo, cfg *project.Config, root, slug string) bool {
+	baseline, err := project.Baseline(root, slug, cfg)
+	if err != nil {
+		return false
+	}
+	sha := project.Hash(root, baseline)
+	rd := &verify.Readiness{Root: root, Repo: repo, Config: cfg, Tools: in.Tools, Log: in.Log, Evidence: in.Evidence}
+	ready := rd.Cached(s, slug)
+	if ready == nil || ready.SHA256 != sha || !rd.Current(s, slug, ready) {
+		return false
+	}
+	if _, ok := staticRecordReused(root, slug, ready.Head, ready.CandidateTree, sha); !ok {
+		return false
+	}
+	if _, err := project.BindSource(root, slug); err != nil {
+		return false
+	}
+	return true
 }
 
 // approvePublish writes the approval and checks that the readiness inputs, the receipt chain
