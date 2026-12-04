@@ -140,6 +140,14 @@ func TestApprovalBytes(t *testing.T) {
 	if err != nil || string(got) != want {
 		t.Errorf("project.EncodeApproval without base = %q, %v, want %q", got, err, want)
 	}
+	// The exact protected replacement proposal is bound as protected_diff_sha256; without
+	// one the key is left out (the cases above).
+	full.ProtectedDiffSHA256 = "dd"
+	got, err = project.EncodeApproval(full)
+	want = `{"slug":"widget","sha256":"abc","base":"deadbeef","approver":"Ada <ada@example.invalid>","approved_at":"2026-11-04T10:00:00Z","source_provenance":{"path":"/p","sha256":"s"},"protected_diff_sha256":"dd"}` + "\n"
+	if err != nil || string(got) != want {
+		t.Errorf("project.EncodeApproval with a proposal = %q, %v, want %q", got, err, want)
+	}
 }
 
 func TestReadApproval(t *testing.T) {
@@ -150,6 +158,7 @@ func TestReadApproval(t *testing.T) {
 	stored := project.Approval{
 		Slug: slug, SHA256: "0123", Base: "cafe", Approver: "Grace Hopper <grace@example.invalid>",
 		ApprovedAt: "2026-11-04T11:00:00Z", SourceProvenance: map[string]any{"path": "/p", "sha256": "s"},
+		ProtectedDiffSHA256: "dd",
 	}
 	b, err := project.EncodeApproval(stored)
 	if err != nil {
@@ -166,6 +175,7 @@ func TestReadApproval(t *testing.T) {
 	eq(t, "project.Approval.Approver", got.Approver, stored.Approver)
 	eq(t, "project.Approval.ApprovedAt", got.ApprovedAt, stored.ApprovedAt)
 	eq(t, "project.Approval.SourceProvenance", got.SourceProvenance, map[string]any{"path": "/p", "sha256": "s"})
+	eq(t, "project.Approval.ProtectedDiffSHA256", got.ProtectedDiffSHA256, stored.ProtectedDiffSHA256)
 	// A marker that is not an approval is an error, never absence.
 	write(t, dir, ".kogen/local/approvals/broken.json", "not json")
 	if got, err := project.ReadApproval(dir, "broken"); got != nil || err == nil {

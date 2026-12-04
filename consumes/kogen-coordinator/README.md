@@ -1,7 +1,7 @@
 # consumes/kogen-coordinator
 
 This suite states, as tests, exactly what kogen-shaping relies on from kogen-coordinator (module `github.com/KogenAI/kogen-coordinator`, packages `durable`, `git` and `project`) at the version `go.mod` pins:
-`v0.0.0-20261112070335-f61ab6badda0`. It is one Go package, `consumes`, made only of `_test.go` files, and it is part of `go test ./...`.
+`v0.0.0-20261202160150-f7d4ab4c9fc1`. It is one Go package, `consumes`, made only of `_test.go` files, and it is part of `go test ./...`.
 If kogen-coordinator changes something listed in the inventory below, a test here fails, so a producer's landing can run this suite instead of building and testing kogen-shaping in full.
 
 ## What it pins
@@ -11,7 +11,7 @@ Every use of the producer in kogen-shaping's own code (the non-test Go files of 
 - At compile time: `TestGitSignatures` and `TestProjectSignatures` assign each function, method (through a method expression), type, field and constant to a variable whose type is written out, for example `var _ func(*os.File) error = durable.Sync`. A changed signature, field type or removed identifier no longer compiles.
 - By behaviour, through real calls on what kogen-shaping's call sites depend on:
   - `git`: a repository made in `t.TempDir()` with the `git` binary: `Open` (the root, and the `environment/not_a_git_repo` stop, exit 3), `Head`, `Identity` (never guessed), `ChangedPaths` (staged, unstaged, untracked file by file, ignored left out, a rename as new path then old, pathspecs), `Run` and `OK`/`OKEnv` (stdout, stderr and status kept apart; private index through `GIT_INDEX_FILE`; refused commands), `Show`, `Tree` (the candidate tree in a private index: untracked files in, ignored files out, modes kept, the user's index untouched), `Changed` (no rename detection), `IndexPath`, `Observing` (an observation leaves the index as it is), `Materialize` (a clean cold copy that is its own repository), `OperationInProgress` (merge, cherry-pick, rebase and revert stopped on real conflicts), `TakePin` and `Pin.Changes` (hooks and program-selecting configuration keys named, never values), and the Build lock (`BuildLockPath`, `NewLock`, `AcquireBuild`, `Lock.Held`, `Lock.Release`, the `environment/build_running` stop and the notice for a stale lock).
-  - `project`: a `.kogen/project.yaml` and an Intent package written in `t.TempDir()`: the paths (`ConfigPath`, `IntentDir`, `IntentMDPath`, `FeaturePath`, `ModelPath`, `ApprovalPath`, `SourcePath`), `LoadConfig` (every field; the roles from `.kogen/models.yaml`, the defaults without it, naming `project.DefaultProvider`; a `models:` key in `.kogen/project.yaml` refused with its line and a bad role in the models file refused naming that file; the three stops with their lines; `models.<role>.max_rounds` is refused as removed, so the fixture sets none), `LoadIntent`, `ReadIntent` and `CheckIntent` (fields, overlay, `intent/parse` and `intent/lint` lines; a line that is not a bullet continues the bullet before it, a blank line ends the Acceptance list; a decision without a source is named with its text), `ParseGherkin`, `ParseStages`, `Baseline` (`.kogen/models.yaml` follows the configuration when it is present), `Hash` (changes when a baselined file changes), `Protected`, `EncodeApproval` and `ReadApproval`, `EncodeJSON` (the exact bytes of the records shape writes), the source receipt (`CaptureOrigin`, `CaptureSource`, `BindSource`, `ValidateSource`, `SourceMessage`, `SourceCard`, `SourceComparison`, `RefreshSource`, `RefineSource`, `ResolveApproval`, `RestoreSource` and the `SourceRef` methods), `Checkout` and `WritePackageFacts`.
+  - `project`: a `.kogen/project.yaml` and an Intent package written in `t.TempDir()`: the paths (`ConfigPath`, `IntentDir`, `IntentMDPath`, `FeaturePath`, `ModelPath`, `ApprovalPath`, `SourcePath`), `LoadConfig` (every field; the roles from `.kogen/models.yaml`, the defaults without it, naming `project.DefaultProvider`; a `models:` key in `.kogen/project.yaml` refused with its line and a bad role in the models file refused naming that file; the three stops with their lines; `models.<role>.max_rounds` is refused as removed, so the fixture sets none), `LoadIntent`, `ReadIntent` and `CheckIntent` (fields, overlay, `intent/parse` and `intent/lint` lines; a line that is not a bullet continues the bullet before it, a blank line ends the Acceptance list; a decision without a source is named with its text), `ParseGherkin`, `ParseStages`, `ParseConfig` (the configured checks of proposed project.yaml bytes, with name and command), `Baseline` (`.kogen/models.yaml` follows the configuration when it is present), `Hash` (changes when a baselined file changes), `Protected`, `(*Intent).ProtectedDiff` (the exact protected replacement proposal: the exact sidecar bytes for a valid proposal, nil for an absent one, a malformed proposal or before bytes that are not the original refused, the target untouched), `EncodeApproval` and `ReadApproval` (the `protected_diff_sha256` marker present only with a proposal), `EncodeJSON` (the exact bytes of the records shape writes), the source receipt (`CaptureOrigin`, `CaptureSource`, `BindSource`, `ValidateSource`, `SourceMessage`, `SourceCard`, `SourceComparison`, `RefreshSource`, `RefineSource`, `ResolveApproval`, `RestoreSource` and the `SourceRef` methods), `Checkout` and `WritePackageFacts`.
   - `durable.Sync` flushes an open file.
 
 The suite asserts nothing kogen-shaping does not use. Other exported identifiers of the producer (for example `git.Repo.Commit` or `project.Template`) do not appear, except `git.Materialized`, `git.Result` and `project.CheckoutFacts`, which appear only to arrange or observe a use.
@@ -35,7 +35,7 @@ The suite imports only the standard library, the packages of kogen-coordinator a
 ## How coverage was checked
 
 The uses were listed with go/types: every identifier in kogen-shaping's own non-test code (the packages of module `github.com/KogenAI/kogen-shaping` outside `contract/`, `consumes/` and `features/`) that resolves (`Uses` or `Selections`) to an exported package-level object of a package of `github.com/KogenAI/kogen-coordinator`, named `pkg.Name`, or to a method or field of one of its named types, named `pkg.Type.Member` by the type that declares it, with `pkg` the last element of the import path.
-That list (142 uses) was compared with the identifiers named in this suite's test files, listed the same way, and with the table below: each use is named by a test, and the table lists each use once and nothing else.
+That list (174 uses, counted from the `-list` command below) was compared with the identifiers named in this suite's test files, listed the same way, and with the table below: each use is named by a test, and the table lists each use once and nothing else.
 The listing is the `-list` mode of the acceptance observer, `features/steps/k-consumes-shaping__observer.js`:
 
 ```sh
@@ -84,6 +84,7 @@ Without `-list` the same program prints `ok` when the suite names every use and 
 | `project.Approval.ApprovedAt` | TestProjectSignatures, TestReadApproval |
 | `project.Approval.Approver` | TestProjectSignatures, TestReadApproval |
 | `project.Approval.Base` | TestProjectSignatures, TestReadApproval |
+| `project.Approval.ProtectedDiffSHA256` | TestProjectSignatures, TestApprovalBytes, TestReadApproval |
 | `project.Approval.SHA256` | TestProjectSignatures, TestReadApproval |
 | `project.Approval.Slug` | TestProjectSignatures, TestReadApproval |
 | `project.Approval.SourceProvenance` | TestProjectSignatures, TestReadApproval |
@@ -115,6 +116,7 @@ Without `-list` the same program prints `ok` when the suite names every use and 
 | `project.Intent.Feasibility` | TestProjectSignatures, TestLoadIntent, TestReadIntent |
 | `project.Intent.Model` | TestProjectSignatures, TestReadIntent |
 | `project.Intent.ModelLine` | TestProjectSignatures, TestLoadIntent |
+| `project.Intent.ProtectedDiff` | TestProjectSignatures, TestIntentProtectedDiff |
 | `project.Intent.Root` | TestProjectSignatures, TestLoadIntent |
 | `project.Intent.Slug` | TestProjectSignatures, TestLoadIntent |
 | `project.Intent.SlugLine` | TestProjectSignatures, TestLoadIntent |
@@ -137,6 +139,7 @@ Without `-list` the same program prints `ok` when the suite names every use and 
 | `project.ModelSpec.Steps` | TestProjectSignatures, TestReadIntent |
 | `project.NewSourceRequest` | TestProjectSignatures, TestNewSourceRequest, TestRefineSource |
 | `project.Outline.Name` | TestProjectSignatures, TestParseGherkin |
+| `project.ParseConfig` | TestProjectSignatures, TestParseConfig |
 | `project.ParseGherkin` | TestProjectSignatures, TestParseGherkin |
 | `project.ParseStages` | TestProjectSignatures, TestParseStages |
 | `project.Protected` | TestProjectSignatures, TestProtected |

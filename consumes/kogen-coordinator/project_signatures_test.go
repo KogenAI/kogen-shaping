@@ -29,6 +29,7 @@ func TestProjectSignatures(t *testing.T) {
 		_ func(string) (*project.Config, error)                                                               = project.LoadConfig
 		_ func(string, string) (*project.Intent, error)                                                       = project.LoadIntent
 		_ func(string, string) project.SourceRequest                                                          = project.NewSourceRequest
+		_ func(string, string) (*project.Config, error)                                                       = project.ParseConfig
 		_ func(string) ([]project.Scenario, error)                                                            = project.ParseGherkin
 		_ func(string) ([]project.Stage, error)                                                               = project.ParseStages
 		_ func(string, *project.Config) ([]string, error)                                                     = project.Protected
@@ -46,6 +47,7 @@ func TestProjectSignatures(t *testing.T) {
 		_ func(string, string, *project.Config) error                                                         = project.WritePackageFacts
 
 		_ func(*project.Config) bool                        = (*project.Config).AcceptanceConfigured
+		_ func(*project.Intent) ([]byte, error)             = (*project.Intent).ProtectedDiff
 		_ func(*project.Intent) []string                    = (*project.Intent).StepFiles
 		_ func(project.Role) bool                           = project.Role.External
 		_ func(*project.SourceRef) *project.SourceRef       = (*project.SourceRef).Archived
@@ -60,6 +62,7 @@ func TestProjectSignatures(t *testing.T) {
 		_ string                  = project.Approval{}.Approver
 		_ string                  = project.Approval{}.ApprovedAt
 		_ map[string]any          = project.Approval{}.SourceProvenance
+		_ string                  = project.Approval{}.ProtectedDiffSHA256
 		_ string                  = project.Check{}.Name
 		_ string                  = project.Check{}.Run
 		_ *project.Acceptance     = (&project.Config{}).Acceptance

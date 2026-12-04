@@ -232,7 +232,7 @@ func TestApproveCardListsDroppedLiteralsOnlyWhenThereAreAny(t *testing.T) {
 		var out strings.Builder
 		s.Stdout = &out
 		ready := &verify.Ready{Intent: &project.Intent{Title: "T", Text: "# T\n"}}
-		approveCard(s, "demo", strings.Repeat("a", 64), "Me", ready, []string{"x.md"}, nil, lines)
+		approveCard(s, "demo", strings.Repeat("a", 64), "Me", ready, []string{"x.md"}, nil, lines, nil)
 		return out.String()
 	}
 	got := card(inventedDroppedLines(root, "demo"))

@@ -1,0 +1,1 @@
+{"deferred":"The correct implementation spans the Coordinator module bump, the approval card and approval publication in shape/approve.go with their revalidation under confirmation custody; writing it as a whole overlay here would duplicate the Build, so the Build writes it and the acceptance harness exercises the real Approve entry point."}
