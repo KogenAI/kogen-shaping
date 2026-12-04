@@ -2,6 +2,7 @@ package shape
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
@@ -16,15 +18,21 @@ import (
 
 // The request check is the model-free first step of a new `kogen intent shape`: it reads the
 // request text and the checkout, and spends no provider request, shaper round or Kogen check.
-// It has four findings, each with one treatment:
+// It has six findings, each with one treatment:
 //
 //   - the request names a protected file as something to edit: the demand is removed, a line says
 //     the change must not touch the file, and the repaired text replaces the request;
-//   - two scenarios have the same observable outcome, a scenario has no observable outcome, or a
-//     referenced path does not exist in the checkout: the request is refused.
+//   - two scenarios have the same observable outcome, a scenario has no observable outcome, text
+//     after a blank line was read as part of a scenario, a scenario name is longer than
+//     requestNameLimit characters, or a referenced path does not exist in the checkout: the
+//     request is refused, naming the request line of each scenario.
 //
 // Scenarios are the numbered items under an `## Acceptance` heading, each stating its observable
-// outcome after `Outcome:`; referenced paths are backticked tokens with a `/` or a file extension.
+// outcome after `Outcome:`; the text before `Outcome:` is the scenario's name, which
+// acceptance.feature must declare exactly (explicitBoundaryProblems). Referenced paths are
+// backticked tokens with a `/` or a file extension, except a qualified identifier such as
+// `executor.Input`; a bare file name such as `session.go` exists when a file of that name is
+// anywhere in the checkout.
 
 var (
 	requestHeadingRe  = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$`)
@@ -33,12 +41,14 @@ var (
 	requestBacktickRe = regexp.MustCompile("`([^`\n]+)`")
 	requestPathRe     = regexp.MustCompile(`^(?:\./)?[A-Za-z0-9_@+-][A-Za-z0-9_@+./-]*$`)
 	requestExtRe      = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9]*$`)
+	requestIdentRe    = regexp.MustCompile(`^[a-z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*$`)
 	requestNegationRe = regexp.MustCompile(`(?i)\b(?:not|never|without|avoid|no)\b|n't\b`)
 	requestWordRe     = regexp.MustCompile(`[\p{L}\p{N}_]+`)
 	requestSentenceRe = regexp.MustCompile(`[.!?]+(?:\s+|$)`)
 )
 
 const (
+	requestNameLimit   = 200
 	requestEditVerbs   = `edit|modify|change|update|rewrite|overwrite|replace|delete|remove|append|patch|alter|write|create|add|fix|adjust|extend`
 	requestEditedForms = `edited|modified|changed|updated|rewritten|overwritten|replaced|deleted|removed|appended|patched|altered|written|created|added|fixed|adjusted|extended`
 )
@@ -60,15 +70,25 @@ func init() {
 // requestScenario is one numbered item under the acceptance heading.
 type requestScenario struct {
 	number  string
+	line    int // request line of the item, from 1
 	text    string
+	name    string // the text before `Outcome:`
 	outcome string
+	// detached are the first and last request lines read into the item after a blank line, or
+	// zero: a separate paragraph after the list, which is not part of the item.
+	detached [2]int
+}
+
+// at names the scenario and its request line in a finding.
+func (sc requestScenario) at() string {
+	return fmt.Sprintf("%s (request line %d)", sc.number, sc.line)
 }
 
 // requestScenarios reads the numbered items under the `Acceptance` heading, up to the next heading.
 func requestScenarios(request string) []requestScenario {
 	var out []requestScenario
-	inAcceptance := false
-	for _, line := range strings.Split(request, "\n") {
+	inAcceptance, blank := false, false
+	for i, line := range strings.Split(request, "\n") {
 		if m := requestHeadingRe.FindStringSubmatch(line); m != nil {
 			inAcceptance = strings.EqualFold(strings.TrimSpace(m[1]), "acceptance")
 			continue
@@ -77,14 +97,25 @@ func requestScenarios(request string) []requestScenario {
 			continue
 		}
 		if m := requestItemRe.FindStringSubmatch(line); m != nil {
-			out = append(out, requestScenario{number: m[1], text: m[2]})
-		} else if len(out) > 0 && strings.TrimSpace(line) != "" {
-			out[len(out)-1].text += " " + strings.TrimSpace(line)
+			out = append(out, requestScenario{number: m[1], line: i + 1, text: m[2]})
+			blank = false
+		} else if strings.TrimSpace(line) == "" {
+			blank = true
+		} else if len(out) > 0 {
+			sc := &out[len(out)-1]
+			sc.text += " " + strings.TrimSpace(line)
+			if blank && sc.detached[0] == 0 {
+				sc.detached[0] = i + 1
+			}
+			if sc.detached[0] != 0 {
+				sc.detached[1] = i + 1
+			}
 		}
 	}
 	for i := range out {
-		if m := requestOutcomeRe.FindStringSubmatch(out[i].text); m != nil {
-			out[i].outcome = strings.TrimSpace(m[1])
+		if m := requestOutcomeRe.FindStringSubmatchIndex(out[i].text); m != nil {
+			out[i].outcome = strings.TrimSpace(out[i].text[m[2]:m[3]])
+			out[i].name = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(out[i].text[:m[0]]), ".:;- "))
 		}
 	}
 	return out
@@ -113,7 +144,7 @@ func requestPaths(request string) []string {
 	seen := map[string]bool{}
 	for _, m := range requestBacktickRe.FindAllStringSubmatch(request, -1) {
 		token := m[1]
-		if !requestPathRe.MatchString(token) || !(strings.Contains(token, "/") || requestExtRe.MatchString(token)) {
+		if !requestPathRe.MatchString(token) || !(strings.Contains(token, "/") || requestExtRe.MatchString(token)) || requestIdentRe.MatchString(token) {
 			continue
 		}
 		if !seen[token] {
@@ -129,8 +160,23 @@ func requestPathExists(root, token string) bool {
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return false
 	}
-	_, err := os.Lstat(filepath.Join(root, clean))
-	return err == nil
+	if _, err := os.Lstat(filepath.Join(root, clean)); err == nil || strings.Contains(token, "/") {
+		return err == nil
+	}
+	// A bare file name names a file of that name anywhere in the checkout.
+	found := false
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil || path == root:
+		case d.IsDir() && d.Name() == ".git":
+			return filepath.SkipDir
+		case d.Name() == token:
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // editDemandRe matches a sentence that demands an edit of the path: an edit verb with the path as
@@ -206,18 +252,28 @@ func repairProtectedDemands(request string, protected []string) (string, []strin
 func requestFindings(root, request string) []string {
 	var lines []string
 	scenarios := requestScenarios(request)
-	first := map[string]string{}
+	first := map[string]requestScenario{}
 	for _, sc := range scenarios {
+		if from, to := sc.detached[0], sc.detached[1]; from != 0 {
+			span := fmt.Sprintf("lines %d-%d were", from, to)
+			if from == to {
+				span = fmt.Sprintf("line %d was", from)
+			}
+			lines = append(lines, fmt.Sprintf("request %s read as part of scenario %s: text after a blank line is not part of a numbered item; put it under its own heading, or on the item's own line", span, sc.at()))
+		}
+		if n := utf8.RuneCountInString(sc.name); n > requestNameLimit {
+			lines = append(lines, fmt.Sprintf("scenario %s has a %d-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading", sc.at(), n))
+		}
 		if sc.outcome == "" {
-			lines = append(lines, fmt.Sprintf("scenario %s states no observable outcome: add \"Outcome:\" followed by what a user can observe", sc.number))
+			lines = append(lines, fmt.Sprintf("scenario %s states no observable outcome: add \"Outcome:\" followed by what a user can observe", sc.at()))
 			continue
 		}
 		key := outcomeKey(sc.outcome)
 		if other, ok := first[key]; ok {
-			lines = append(lines, fmt.Sprintf("scenarios %s and %s have the same observable outcome: merge them into one scenario or give one of them a different outcome", other, sc.number))
+			lines = append(lines, fmt.Sprintf("scenarios %s and %s have the same observable outcome: merge them into one scenario or give one of them a different outcome", other.at(), sc.at()))
 			continue
 		}
-		first[key] = sc.number
+		first[key] = sc
 	}
 	for _, token := range requestPaths(request) {
 		if !requestPathExists(root, token) {
@@ -275,13 +331,8 @@ func explicitBoundaryProblems(request, feature string) []string {
 	}
 	var names []string
 	for _, sc := range requestScenarios(request) {
-		if sc.outcome == "" {
-			continue
-		}
-		loc := requestOutcomeRe.FindStringIndex(sc.text)
-		name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(sc.text[:loc[0]]), ".:;- "))
-		if name != "" {
-			names = append(names, name)
+		if sc.outcome != "" && sc.name != "" {
+			names = append(names, sc.name)
 		}
 	}
 	// Explicit Gherkin-style scenario headings in the request also name boundaries.

@@ -12,6 +12,12 @@ func TestRequestFindingsOutcomes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "calc.js"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, "executor", "claudecode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "executor", "claudecode", "session.go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	request := func(items ...string) string {
 		return "Add it to `calc.js`.\n\n## Acceptance\n" + strings.Join(items, "\n") + "\n"
 	}
@@ -20,12 +26,25 @@ func TestRequestFindingsOutcomes(t *testing.T) {
 		want          []string // substrings, one per finding line
 	}{
 		{"clean", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: is_even(3) returns false."), nil},
-		{"same words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: is_even(4) returns true."), []string{"scenarios 1 and 2"}},
-		{"other words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: true is returned by is_even(4)."), []string{"scenarios 1 and 2"}},
-		{"no outcome", request("1. A. Outcome: x is 1.", "2. B."), []string{"scenario 2 "}},
-		{"empty outcome", request("1. A. Outcome:"), []string{"scenario 1 "}},
+		{"same words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: is_even(4) returns true."), []string{"scenarios 1 (request line 4) and 2 (request line 5) have the same observable outcome"}},
+		{"other words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: true is returned by is_even(4)."), []string{"scenarios 1 (request line 4) and 2 (request line 5)"}},
+		{"no outcome", request("1. A. Outcome: x is 1.", "2. B."), []string{"scenario 2 (request line 5) states no observable outcome"}},
+		{"empty outcome", request("1. A. Outcome:"), []string{"scenario 1 (request line 4) states no observable outcome"}},
+		{"wrapped item line", request("1. A.", "   Outcome: x is 1."), nil},
+		{"notes after the list", request("1. A.", "2. B.", "3. C.", "", "Notes for item 1. Check: x. Outcome: a is 1.", "", "Notes for item 2. Outcome: b is 2."), []string{
+			"scenario 1 (request line 4) states no observable outcome",
+			"scenario 2 (request line 5) states no observable outcome",
+			"request lines 8-10 were read as part of scenario 3 (request line 6): text after a blank line is not part of a numbered item; put it under its own heading, or on the item's own line",
+		}},
+		{"one line after the list", request("1. A. Outcome: x is 1.", "", "All scenarios run offline."), []string{"request line 6 was read as part of scenario 1 (request line 4)"}},
+		{"long name", request("1. " + strings.Repeat("word ", 50) + "Outcome: x is 1."), []string{"scenario 1 (request line 4) has a 249-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading"}},
+		{"name at the limit", request("1. " + strings.Repeat("a", 200) + ". Outcome: x is 1."), nil},
+		{"details under their own heading", request("1. Name one. Outcome: a is 1.", "2. Name two. Outcome: b is 2.", "", "## Check details", "", "For scenario 1: "+strings.Repeat("detail ", 40)+"Outcome: a is 1."), nil},
 		{"missing path", "Use `src/none.py` and `calc.js`.\n", []string{"`src/none.py`"}},
 		{"routes and code are not paths", "Serve `/api/users`, call `calc.add(1)` and `1.5`, see `calc.js`.\n", nil},
+		{"bare file name below the root and a qualified identifier", "Change `session.go` so `executor.Input` carries it.\n", nil},
+		{"bare file name nowhere in the checkout", "Change `nothere.go`.\n", []string{"`nothere.go` does not exist in the checkout"}},
+		{"a path with a slash is from the root", "Change `./session.go`.\n", []string{"`./session.go` does not exist in the checkout"}},
 		{"outside the acceptance section", "## Notes\n1. one\n2. two\n", nil},
 	}
 	for _, c := range cases {
@@ -63,6 +82,7 @@ func TestExplicitBoundaryProblems(t *testing.T) {
 		{"names and count", "Keep two original acceptance scenarios.\n## Acceptance\n1. Alpha. Outcome: a\n2. Beta. Outcome: b", 0},
 		{"duplicate required name", "## Acceptance\n1. Alpha. Outcome: a\n2. alpha. Outcome: b", 1},
 		{"missing name", "## Acceptance\n1. Alpha. Outcome: a\n2. Gamma. Outcome: b", 1},
+		{"wrapped name", "## Acceptance\n1. Alpha.\n   Outcome: a\n2. Beta. Outcome: b", 0},
 		{"minimum", "Keep three scenarios.", 1},
 		{"exact", "Provide exactly one scenario.", 1},
 		{"exact zero", "Provide exactly 0 scenarios.", 1},
