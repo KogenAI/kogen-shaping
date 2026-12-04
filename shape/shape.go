@@ -1245,6 +1245,11 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	if err := recordShapePass(sh.root, sh.slug, sh.cfg, sh.finalUnpassable()); err != nil {
 		return 0, err
 	}
+	// A fresh Shape from a request replaces the package: an earlier approval of another
+	// package moves into the approval history, so the new one is approved as a first approval.
+	if err := retireStaleApproval(sh.s, sh.root, sh.slug, sh.cfg); err != nil {
+		return 0, err
+	}
 	if err := os.Remove(draftRefusalPath(sh.root, sh.slug)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return 0, err
 	}

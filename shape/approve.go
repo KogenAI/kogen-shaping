@@ -468,6 +468,40 @@ func approvePublish(ctx context.Context, s *sys.Session, in ApproveInput, rd *ve
 	return ctx.Err()
 }
 
+// retireStaleApproval runs when a fresh Shape from a request (never --revise) has written a
+// ready package. A marker that names another package can no longer authorize this Intent,
+// and on a moved base approve refuses it as changed_since_approval; so it is kept byte for
+// byte in the approval history and taken away. A marker of this exact package, an absent
+// marker and one that does not parse are left as found.
+func retireStaleApproval(s *sys.Session, root, slug string, cfg *project.Config) error {
+	path := project.ApprovalPath(root, slug)
+	marker, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	approval, err := project.ReadApproval(root, slug)
+	if err != nil || approval == nil {
+		return nil
+	}
+	baseline, err := project.Baseline(root, slug, cfg)
+	if err != nil {
+		return err
+	}
+	if approval.SHA256 == project.Hash(root, baseline) {
+		return nil
+	}
+	if err := archiveApproval(s, root, slug, marker); err != nil {
+		return err
+	}
+	if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, marker) {
+		return nil // changed meanwhile: someone else's marker is never removed
+	}
+	return os.Remove(path)
+}
+
 // archiveApproval keeps a stale marker, byte for byte, in the private approval history of the
 // Intent (`.kogen/local/approvals/history/<slug>/<sha256>.json`, 0600, folders 0700 below
 // approvals) before a new approval replaces it.
