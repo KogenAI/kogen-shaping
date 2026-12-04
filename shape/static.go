@@ -2,6 +2,7 @@ package shape
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -97,6 +98,8 @@ type staticRun struct {
 	CopyMS int64 `json:"copy_ms"`
 
 	attempt int // the submission that ran it (Shape)
+	// kept is the prepared copy this run leaves for the session (nil: the copy was removed).
+	kept *staticPreparedCopy
 }
 
 // staticRecord is .kogen/local/static-checks/<slug>.json.
@@ -291,6 +294,10 @@ type staticGateRunner struct {
 	uncharged func(time.Duration)
 	// timedOut receives the name of a check that ended in a timeout.
 	timedOut func(string)
+	// keepCopy marks a Shape session: the prepared copy is kept for the next round instead of
+	// removed at the end of the run. kept is the copy the session holds; Approve keeps none.
+	keepCopy bool
+	kept     *staticPreparedCopy
 }
 
 // staticTimeoutMemo remembers, for one Shape session only, the checks whose run timed out: by check
@@ -547,6 +554,251 @@ func without(dir string, shaped []shapedCopy, fn func() error) error {
 	return errors.Join(errs...)
 }
 
+// staticPreparedCopy is the static-check copy one Shape session keeps between rounds: the
+// directory, the head and candidate tree it holds, the lockfile digest at its last setup and the
+// build-cache key its outputs are kept under when it is released. Nothing of it is persisted.
+type staticPreparedCopy struct {
+	dir         string
+	head        string
+	tree        string
+	setupDigest string
+	buildKey    string
+}
+
+// releaseStaticCopy keeps the build outputs of a prepared copy in the run's cache and removes it.
+func releaseStaticCopy(rd *verify.Readiness, c *staticPreparedCopy) {
+	if c == nil {
+		return
+	}
+	rd.KeepBuild(c.buildKey, c.dir)
+	os.RemoveAll(c.dir)
+}
+
+// updateKeptCopy applies the added, changed, removed and mode-changed files of the diff between
+// the kept copy's candidate tree and tree to the kept directory, then verifies that the directory
+// equals tree as a fresh Materialize holds it. It returns the number of changed files and the
+// paths of tree. Any doubt is an error; the caller then makes a fresh copy.
+func (g *staticGateRunner) updateKeptCopy(tree string) (int, []string, error) {
+	oldEntries, err := g.repo.TreeEntries(g.kept.tree)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := g.verifyKeptCopy(g.kept.dir, oldEntries); err != nil {
+		return 0, nil, err
+	}
+	newEntries, err := g.repo.TreeEntries(tree)
+	if err != nil {
+		return 0, nil, err
+	}
+	old := make(map[string]git.TreeEntry, len(oldEntries))
+	for _, e := range oldEntries {
+		old[e.Path] = e
+	}
+	fresh := make(map[string]git.TreeEntry, len(newEntries))
+	treePaths := make([]string, 0, len(newEntries))
+	n := 0
+	for _, e := range newEntries {
+		fresh[e.Path] = e
+		treePaths = append(treePaths, e.Path)
+		if prev, ok := old[e.Path]; ok && prev == e {
+			continue
+		}
+		if err := g.applyTreeEntry(g.kept.dir, e); err != nil {
+			return 0, nil, err
+		}
+		n++
+	}
+	for p := range old {
+		if _, ok := fresh[p]; ok {
+			continue
+		}
+		target, err := copyTarget(g.kept.dir, p)
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return 0, nil, err
+		}
+		n++
+	}
+	if err := g.verifyKeptCopy(g.kept.dir, newEntries); err != nil {
+		return 0, nil, err
+	}
+	return n, treePaths, nil
+}
+
+// copyTarget is the place of a tree path inside the kept copy; a path that is not local, names
+// .git or passes through a symlink is a doubt.
+func copyTarget(dir, p string) (string, error) {
+	if !filepath.IsLocal(p) || slices.Contains(strings.Split(p, "/"), ".git") {
+		return "", fmt.Errorf("static checks: unsafe path %q in the candidate tree", p)
+	}
+	target := filepath.Join(dir, filepath.FromSlash(p))
+	for parent := filepath.Dir(target); parent != dir; parent = filepath.Dir(parent) {
+		fi, err := os.Lstat(parent)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !fi.IsDir() {
+			return "", fmt.Errorf("static checks: %s is not a directory in the prepared copy", parent)
+		}
+	}
+	return target, nil
+}
+
+// applyTreeEntry writes one added or changed entry of the candidate tree into the kept copy with
+// its exact bytes and mode.
+func (g *staticGateRunner) applyTreeEntry(dir string, e git.TreeEntry) error {
+	target, err := copyTarget(dir, e.Path)
+	if err != nil {
+		return err
+	}
+	var mode fs.FileMode
+	switch {
+	case e.Type == "blob" && e.Mode == "120000":
+	case e.Type == "blob" && e.Mode == "100644":
+		mode = 0o644
+	case e.Type == "blob" && e.Mode == "100755":
+		mode = 0o755
+	default:
+		return fmt.Errorf("static checks: unsupported tree entry %s %s at %s", e.Mode, e.Type, e.Path)
+	}
+	content, err := g.repo.OK("cat-file", "blob", e.Object)
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(target); err == nil {
+		if fi.IsDir() {
+			return fmt.Errorf("static checks: %s is a directory in the prepared copy", e.Path)
+		}
+		if err := os.Remove(target); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	if e.Mode == "120000" {
+		return os.Symlink(content, target)
+	}
+	if err := os.WriteFile(target, []byte(content), mode); err != nil {
+		return err
+	}
+	return os.Chmod(target, mode)
+}
+
+// verifyKeptCopy compares the kept copy with the candidate tree: the same file list, bytes and
+// modes outside .git and the ignored paths, as a fresh Materialize holds them.
+func (g *staticGateRunner) verifyKeptCopy(dir string, entries []git.TreeEntry) error {
+	format, err := g.repo.ObjectFormat()
+	if err != nil {
+		return err
+	}
+	if format != "sha1" && format != "sha256" {
+		return fmt.Errorf("static checks: unknown object format %q", format)
+	}
+	out, err := g.repo.At(dir).OK("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	if err != nil {
+		return err
+	}
+	ignored := map[string]bool{".git": true}
+	for _, rel := range strings.Split(out, "\x00") {
+		if rel = strings.TrimSuffix(rel, "/"); rel != "" {
+			ignored[rel] = true
+		}
+	}
+	want := make(map[string]git.TreeEntry, len(entries))
+	for _, e := range entries {
+		want[e.Path] = e
+	}
+	seen := make(map[string]bool, len(entries))
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			return nil
+		}
+		if ignored[rel] {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		e, ok := want[rel]
+		if !ok {
+			return fmt.Errorf("static checks: %s is not in the candidate tree", rel)
+		}
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			if e.Mode != "120000" || e.Type != "blob" || blobObjectID(format, []byte(target)) != e.Object {
+				return fmt.Errorf("static checks: %s differs from the candidate tree", rel)
+			}
+		case d.Type().IsRegular():
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			mode := fs.FileMode(0o644)
+			if e.Mode == "100755" {
+				mode = 0o755
+			}
+			if e.Type != "blob" || e.Mode == "120000" || fi.Mode().Perm() != mode || blobObjectID(format, b) != e.Object {
+				return fmt.Errorf("static checks: %s differs from the candidate tree", rel)
+			}
+		default:
+			return fmt.Errorf("static checks: %s is not a file in the prepared copy", rel)
+		}
+		seen[rel] = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for p := range want {
+		if !seen[p] {
+			return fmt.Errorf("static checks: %s is missing from the prepared copy", p)
+		}
+	}
+	return nil
+}
+
+// blobObjectID is the Git object id of content as a blob in the repository's object format.
+func blobObjectID(format string, content []byte) string {
+	header := fmt.Sprintf("blob %d\x00", len(content))
+	if format == "sha256" {
+		h := sha256.New()
+		h.Write([]byte(header))
+		h.Write(content)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	h := sha1.New()
+	h.Write([]byte(header))
+	h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // run checks the candidate tree: sha is the hash of the package it holds.
 func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*staticRun, error) {
 	run := &staticRun{Head: head, Tree: tree, SHA256: sha, Files: []staticFile{}, Checks: []staticCheck{}}
@@ -579,24 +831,70 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		run.Outcome = staticNone
 		return run, nil
 	}
-	g.progress("kogen: running static checks on the shaped files in a fresh copy: " + strings.Join(selected, ", "))
-
 	copyStart := time.Now()
-	dir := sys.TmpPath("kogen-static")
+	var dir string
+	var allPaths []string
+	reusedCopy := false
+	keepFresh := false
+	if g.kept != nil {
+		if g.kept.head == head {
+			n, treePaths, err := g.updateKeptCopy(tree)
+			if err == nil {
+				reusedCopy = true
+				dir, allPaths = g.kept.dir, treePaths
+				plural := "s"
+				if n == 1 {
+					plural = ""
+				}
+				g.progress(fmt.Sprintf("kogen: static checks: the prepared copy was updated by diff for %d file%s", n, plural))
+				if digest := lockDigest(dir, allPaths); digest != g.kept.setupDigest {
+					g.progress("kogen: static checks: setup ran again because the lockfile digest changed")
+					key := g.rd.SeedBuild(g.s, dir, g.slug, allPaths)
+					if err := g.rd.Setup(ctx, g.s, dir, false); err != nil {
+						return nil, err
+					}
+					g.kept.setupDigest, g.kept.buildKey = digest, key
+				}
+				g.kept.tree = tree
+				run.kept = g.kept
+			}
+		}
+		if !reusedCopy {
+			g.progress("kogen: static checks: the prepared copy could not be reused; using a fresh copy")
+		}
+	}
+	if !reusedCopy {
+		g.progress("kogen: running static checks on the shaped files in a fresh copy: " + strings.Join(selected, ", "))
+		dir = sys.TmpPath("kogen-static")
+		remove := true
+		defer func() {
+			if remove && !keepFresh {
+				os.RemoveAll(dir)
+			}
+		}()
+		mat, err := g.repo.Materialize(tree, dir)
+		if err != nil {
+			return nil, err
+		}
+		allPaths = mat.Paths
+		_ = verify.SeedIgnored(g.root, dir)
+		// Build outputs a readiness check of this package left in the run's cache (same lockfiles and
+		// toolchain only), so the copy does not compile the dependencies again.
+		key := g.rd.SeedBuild(g.s, dir, g.slug, mat.Paths)
+		defer func() {
+			if remove && !keepFresh {
+				g.rd.KeepBuild(key, dir) // runs before the copy is removed
+			}
+		}()
+		digest := lockDigest(dir, allPaths)
+		if err := g.rd.Setup(ctx, g.s, dir, false); err != nil {
+			return nil, err
+		}
+		if g.keepCopy {
+			run.kept = &staticPreparedCopy{dir: dir, head: head, tree: tree, setupDigest: digest, buildKey: key}
+		}
+	}
 	run.Dir = dir
-	defer os.RemoveAll(dir)
-	mat, err := g.repo.Materialize(tree, dir)
-	if err != nil {
-		return nil, err
-	}
-	_ = verify.SeedIgnored(g.root, dir)
-	// Build outputs a readiness check of this package left in the run's cache (same lockfiles and
-	// toolchain only), so the copy does not compile the dependencies again.
-	key := g.rd.SeedBuild(g.s, dir, g.slug, mat.Paths)
-	defer g.rd.KeepBuild(key, dir) // runs before the copy is removed
-	if err := g.rd.Setup(ctx, g.s, dir, false); err != nil {
-		return nil, err
-	}
 	run.CopyMS = time.Since(copyStart).Milliseconds()
 	shaped, err := readShaped(dir, paths)
 	if err != nil {
@@ -608,14 +906,14 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		run.Files = append(run.Files, staticFile{f.path, f.sum})
 	}
 	var others []string
-	for _, p := range mat.Paths {
+	for _, p := range allPaths {
 		if !slices.Contains(shapedPaths, p) {
 			others = append(others, p)
 		}
 	}
 	opts := sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true}
 	baseTree := ""
-	digest := lockDigest(dir, mat.Paths)
+	digest := lockDigest(dir, allPaths)
 
 	for i := range run.Checks {
 		c := &run.Checks[i]
@@ -718,6 +1016,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) because of the shaped files%s: %s", c.Name, res.Status, reusedMark, listOr(c.Paths, "(not named by the check)")))
 	}
 
+	keepFresh = g.keepCopy && !reusedCopy
 	run.Outcome = staticChecked
 	for _, c := range run.Checks {
 		switch c.Status {
@@ -777,6 +1076,7 @@ func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outco
 	} else {
 		g := newStaticGateRunner(sh.s, sh.repo, sh.rd, sh.cfg, sh.root, sh.slug, sh.progress)
 		g.judged = sh.bareProgress
+		g.keepCopy, g.kept = sh.keepStaticCopy, sh.staticKept
 		if sh.staticTimeouts == nil {
 			sh.staticTimeouts = &staticTimeoutMemo{}
 		}
@@ -784,6 +1084,12 @@ func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outco
 		g.now, g.uncharged, g.timedOut = sh.ev.clock, sh.ev.StaticUncharged, sh.ev.CheckTimedOut
 		if run, err = g.run(ctx, head, tree, hash); err != nil {
 			return "", outcome{}, err
+		}
+		if sh.keepStaticCopy {
+			if prev := sh.staticKept; prev != nil && (run.kept == nil || run.kept.dir != prev.dir) {
+				releaseStaticCopy(sh.rd, prev) // the fresh copy removes the directory it replaces
+			}
+			sh.staticKept = run.kept
 		}
 		run.attempt = sh.submissions
 		sh.staticLast = run

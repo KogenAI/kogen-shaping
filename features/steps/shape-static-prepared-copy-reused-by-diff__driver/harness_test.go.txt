@@ -1,0 +1,293 @@
+package shape
+
+// Acceptance harness of shape-static-prepared-copy-reused-by-diff. The steps file copies it into the
+// shape package's tests through a Go overlay as shape/spc_acceptance_test.go (a path that never
+// exists in the repository). Every test shapes a request through the real Shape entry point with a
+// scripted shaper. The configured setup is a stub that appends its working directory to a log and
+// sleeps 0.3 s; the one configured check is a fake. Every test writes its observation as JSON to SPC_OUT.
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type spcRun struct {
+	t       *testing.T
+	f       *shpFx
+	log     string
+	compare bool
+	mu      sync.Mutex
+	n       int
+	setupAt map[string]int
+	prev    map[string]bool
+	equal   map[string]string
+	cur     map[string]string
+}
+
+func (r *spcRun) setupDirs() []string {
+	b, _ := os.ReadFile(r.log)
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(filepath.Base(l), "kogen-static-") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (r *spcRun) eventDirs() []string {
+	var out []string
+	for _, e := range shpNamed(r.f.events(), "static_checks") {
+		if d, ok := e["dir"].(string); ok && d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// spcList is path -> kind, mode and bytes of the directory, without .git and .kogen/local.
+func spcList(dir string) (map[string]string, error) {
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		rel = filepath.ToSlash(rel)
+		if rel == ".git" || rel == ".kogen/local" {
+			return filepath.SkipDir
+		}
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			t, _ := os.Readlink(p)
+			out[rel] = "link " + t
+		case d.Type().IsRegular():
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			out[rel] = "file " + fi.Mode().Perm().String() + " " + strconv.Itoa(len(b)) + " " + string(b)
+		}
+		return nil
+	})
+	return out, err
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// diffFresh compares dir with a fresh Materialize of the candidate tree; "" means identical.
+func (r *spcRun) diffFresh(dir string) string {
+	if dir == "" {
+		return "no static copy directory in the setup log"
+	}
+	tree, err := r.f.Repo.Tree(r.f.Repo.Head(), nil)
+	if err != nil {
+		return "tree: " + err.Error()
+	}
+	fresh := filepath.Join(r.f.Aux, "fresh-"+strconv.Itoa(len(r.equal)))
+	if _, err := r.f.Repo.Materialize(tree, fresh); err != nil {
+		return "materialize: " + err.Error()
+	}
+	want, err1 := spcList(fresh)
+	got, err2 := spcList(dir)
+	if err1 != nil || err2 != nil {
+		return "list: " + errString(err1) + " " + errString(err2)
+	}
+	var diffs []string
+	for p, v := range want {
+		if g, ok := got[p]; !ok {
+			diffs = append(diffs, "missing "+p)
+		} else if g != v {
+			diffs = append(diffs, "differs "+p)
+		}
+	}
+	for p := range got {
+		if _, ok := want[p]; !ok {
+			diffs = append(diffs, "extra "+p)
+		}
+	}
+	sort.Strings(diffs)
+	return strings.Join(diffs, ", ")
+}
+
+func (r *spcRun) observe(n int) {
+	key := strconv.Itoa(n)
+	dirs := r.setupDirs()
+	r.setupAt[key] = len(dirs)
+	if len(dirs) > 0 {
+		r.cur[key] = dirs[len(dirs)-1]
+	}
+	if n >= 2 {
+		if ed := r.eventDirs(); len(ed) > 0 {
+			_, err := os.Stat(ed[len(ed)-1])
+			r.prev[key] = err == nil
+		}
+	}
+	if r.compare {
+		r.equal[key] = r.diffFresh(r.cur[key])
+	}
+}
+
+func spcSetup(t *testing.T, compare bool, mutate func(r *spcRun, n int), steps ...shpStep) *spcRun {
+	t.Helper()
+	f := newShpFx(t, steps...)
+	r := &spcRun{t: t, f: f, compare: compare, setupAt: map[string]int{}, prev: map[string]bool{}, equal: map[string]string{}, cur: map[string]string{}}
+	r.log = filepath.Join(f.Aux, "setup-log")
+	command := "true kogen-spc-probe"
+	fakeStaticChecks.Store(command, func(ctx context.Context) (sys.Result, error) {
+		r.mu.Lock()
+		r.n++
+		n := r.n
+		r.mu.Unlock()
+		r.observe(n)
+		if mutate != nil {
+			mutate(r, n)
+		}
+		return sys.Result{}, nil
+	})
+	t.Cleanup(func() { fakeStaticChecks.Delete(command) })
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  setup:\n    - 'pwd >> "+r.log+"; sleep 0.3'\n  checks:\n    - name: probe\n      run: '"+command+"'\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+	f.write("mix.lock", "%{}\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "spc fixture")
+	return r
+}
+
+// spcPackages are different packages of one session, one per id (they differ in the step file),
+// optionally followed by an acknowledgment of the unchanged last package.
+func spcPackages(ack bool, ids ...string) []shpStep {
+	var steps []shpStep
+	for i, id := range ids {
+		files := shpFiles()
+		if i > 0 {
+			files["files"].([]any)[2] = map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + "// round " + id + "\n"}
+		}
+		steps = append(steps, shpSubmit(id, files))
+	}
+	if ack {
+		steps = append(steps, shpAck(ids[len(ids)-1]+"-ack"))
+	}
+	return steps
+}
+
+func (r *spcRun) write(exit int, err error) {
+	t := r.t
+	t.Helper()
+	out := os.Getenv("SPC_OUT")
+	if out == "" {
+		t.Fatal("shape-static-prepared-copy-reused-by-diff: SPC_OUT must be set")
+	}
+	events := []any{}
+	for _, e := range shpNamed(r.f.events(), "static_checks") {
+		events = append(events, map[string]any{"attempt": e["attempt"], "dir": e["dir"], "copy_ms": e["copy_ms"], "reused": e["reused"]})
+	}
+	exists := map[string]bool{}
+	for _, d := range append(r.setupDirs(), r.eventDirs()...) {
+		_, statErr := os.Stat(d)
+		exists[d] = statErr == nil
+	}
+	b, merr := json.MarshalIndent(map[string]any{"setup_at": r.setupAt, "prev_exists": r.prev, "equal": r.equal, "events": events,
+		"dirs_exist": exists, "exit": exit, "error": errString(err), "stderr": r.f.Stderr.String()}, "", "  ")
+	if merr == nil {
+		merr = os.WriteFile(out, b, 0o644)
+	}
+	if merr != nil {
+		t.Fatalf("shape-static-prepared-copy-reused-by-diff: writing the observation: %v", merr)
+	}
+}
+
+func (r *spcRun) shape() {
+	exit, err := r.f.shape("Add calc.is_even(n).")
+	r.write(exit, err)
+}
+
+// TestSPCDiff: round 2 changes the step file only.
+func TestSPCDiff(t *testing.T) {
+	r := spcSetup(t, false, nil, spcPackages(true, "c1", "c2")...)
+	r.shape()
+}
+
+// TestSPCLock: the check of round 1 rewrites mix.lock in the checkout after round 1's candidate was
+// taken, so round 2's candidate has a changed lockfile.
+func TestSPCLock(t *testing.T) {
+	r := spcSetup(t, false, func(r *spcRun, n int) {
+		if n == 1 {
+			if err := os.WriteFile(filepath.Join(r.f.Root, "mix.lock"), []byte("%{\"dep\" => 2}\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+	}, spcPackages(true, "c1", "c2")...)
+	r.shape()
+}
+
+// TestSPCEqual: the check of round 1 removes app.txt, makes calc.js executable and adds added.txt in
+// the checkout; the check of round 2 corrupts the kept copy's calc.js. Every round compares the copy
+// its check runs in with a fresh Materialize of the candidate tree.
+func TestSPCEqual(t *testing.T) {
+	r := spcSetup(t, true, func(r *spcRun, n int) {
+		switch n {
+		case 1:
+			if err := os.Remove(filepath.Join(r.f.Root, "app.txt")); err != nil {
+				t.Error(err)
+			}
+			if err := os.Chmod(filepath.Join(r.f.Root, "calc.js"), 0o755); err != nil {
+				t.Error(err)
+			}
+			if err := os.WriteFile(filepath.Join(r.f.Root, "added.txt"), []byte("added\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		case 2:
+			if err := os.WriteFile(filepath.Join(r.cur["2"], "calc.js"), []byte("corrupt\n"), 0o755); err != nil {
+				t.Error(err)
+			}
+		}
+	}, spcPackages(true, "c1", "c2", "c3")...)
+	r.shape()
+}
+
+// TestSPCLifecycle: three rounds and an acknowledgment, then the session ends.
+func TestSPCLifecycle(t *testing.T) {
+	r := spcSetup(t, false, nil, spcPackages(true, "c1", "c2", "c3")...)
+	r.shape()
+}
+
+// TestSPCLifecycleError: the provider fails after round 2, so the session errors.
+func TestSPCLifecycleError(t *testing.T) {
+	steps := append(spcPackages(false, "c1", "c2"), shpStep{status: 400, code: "invalid_request_error"})
+	r := spcSetup(t, false, nil, steps...)
+	r.shape()
+}
+
+// TestSPCLifecycleCancel: the check of round 2 cancels the session's context.
+func TestSPCLifecycleCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := spcSetup(t, false, func(r *spcRun, n int) {
+		if n == 2 {
+			cancel()
+		}
+	}, spcPackages(true, "c1", "c2", "c3")...)
+	f := r.f
+	f.newSession()
+	exit, err := Shape(ctx, f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: "Add calc.is_even(n).", Client: f.Client, Now: f.Now})
+	r.write(exit, err)
+}

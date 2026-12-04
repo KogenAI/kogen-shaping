@@ -291,7 +291,8 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
 		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
-		dropInvented: true}
+		dropInvented: true, keepStaticCopy: true}
+	defer sh.releaseStaticKept()
 	if answering {
 		currentConfig, err := project.LoadConfig(root)
 		if err != nil {
@@ -951,8 +952,12 @@ type shaping struct {
 	readinessObserver func(ctx context.Context, files []string) (certification, error)
 	staticLast        *staticRun         // the last run of the static gate, reused for the identical candidate
 	staticTimeouts    *staticTimeoutMemo // timed-out static checks of this session only; never persisted
-	lastObservations  string             // the readiness observations of that check; "" when green
-	readinessReview   *readinessReview   // same-invocation proof awaiting acknowledgment
+	// keepStaticCopy marks Shape: its prepared static-check copy (staticKept) is kept between
+	// rounds and released when the session ends, errors or is cancelled. Refine's checks keep none.
+	keepStaticCopy   bool
+	staticKept       *staticPreparedCopy
+	lastObservations string           // the readiness observations of that check; "" when green
+	readinessReview  *readinessReview // same-invocation proof awaiting acknowledgment
 
 	// providerErr, when set, ends a check that a provider error stopped (Refine's checks, which
 	// run through a shaping bound to its scratch checkout); nil: the shaping's own ending.
@@ -973,6 +978,13 @@ func (sh *shaping) toolSpan(fn func() error) error {
 }
 
 func (sh *shaping) sinceStart() time.Duration { return sh.ev.clock().Sub(sh.started) }
+
+// releaseStaticKept removes the session's kept static-check copy, keeping its build outputs in
+// the run's cache first. It runs when the session ends, errors or is cancelled.
+func (sh *shaping) releaseStaticKept() {
+	releaseStaticCopy(sh.rd, sh.staticKept)
+	sh.staticKept = nil
+}
 
 // chargedTime is the wall time since the shaping started less the cold runtime installation time and
 // less the union of the completed readiness observation and static check wall time.
