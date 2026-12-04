@@ -23,9 +23,11 @@ const (
 	maxBudgetMinutes = 45
 )
 
-// wallCeiling is the whole wall clock, including the uncharged time, at which a shaping stops: the
-// largest value the environment variable accepts.
-const wallCeiling = time.Duration(maxBudgetMinutes) * time.Minute
+// wallCeiling is the whole wall clock, including the uncharged time, at which a shaping stops. It
+// only catches a shaping that is truly stuck, so it sits well above the longest real shaping: on
+// 4 December 2026 Shapes whose charged time fitted the budget ran 2230-2936 s of wall clock because
+// of uncharged readiness and check time, and the old 45-minute ceiling stopped them.
+const wallCeiling = 120 * time.Minute
 
 // budgetFromEnv is the budget of one shaping: the default when the variable is unset or empty,
 // otherwise the whole number of minutes it holds, which must be from 5 to 45.
@@ -123,7 +125,7 @@ func budgetStop(budget time.Duration, last lastSubmission, answer string, answer
 // provider request: the same class and problem lines as the budget stop, with the ceiling detail.
 func ceilingStop(budget time.Duration, last lastSubmission, answer string, answers int, attempts []timedAttempt, install, uncharged time.Duration) outcome {
 	return outcome{kind: outNoTool,
-		detail:   fmt.Sprintf("the shaping reached its %d-minute wall-clock ceiling", maxBudgetMinutes),
+		detail:   fmt.Sprintf("the shaping reached its %d-minute wall-clock ceiling", int(wallCeiling/time.Minute)),
 		problems: stopLines(last, answer, answers, budget, attempts, install, uncharged)}
 }
 
