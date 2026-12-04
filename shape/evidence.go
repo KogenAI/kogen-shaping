@@ -218,17 +218,37 @@ func (e *Evidence) StaticUnchargedTime() time.Duration {
 	return time.Duration(e.unchargedMS) * time.Millisecond
 }
 
+// localPhases are the local check phases: the readiness observation and the static checks.
+var localPhases = []string{"readiness", "static"}
+
+// checkPhases are every check phase the charged shaping time excludes: the local checks, the
+// contract review and the model checks.
+var checkPhases = []string{"readiness", "static", "contract", "model_checks"}
+
 // LocalUnchargedTime is the union of the completed readiness observation and static check spans at
-// or after start (a Millis value), overlaps counted once: the local check wall time the charged
-// shaping time excludes.
+// or after start (a Millis value), overlaps counted once.
 func (e *Evidence) LocalUnchargedTime(start int64) time.Duration {
+	return e.phasesSince(start, localPhases)
+}
+
+// CheckUnchargedTime is the union of the completed readiness, static, contract and model_checks
+// spans at or after start (a Millis value), overlaps counted once: the check wall time the charged
+// shaping time excludes, so the budget charges only the shaper's own time.
+func (e *Evidence) CheckUnchargedTime(start int64) time.Duration {
+	return e.phasesSince(start, checkPhases)
+}
+
+// phasesSince is the union of the completed spans of phases clipped to start.
+func (e *Evidence) phasesSince(start int64, phases []string) time.Duration {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var spans [][2]int64
-	for _, s := range slices.Concat(e.intervals["readiness"], e.intervals["static"]) {
-		a, b := max(s[0], start), max(s[1], start)
-		if b > a {
-			spans = append(spans, [2]int64{a, b})
+	for _, p := range phases {
+		for _, s := range e.intervals[p] {
+			a, b := max(s[0], start), max(s[1], start)
+			if b > a {
+				spans = append(spans, [2]int64{a, b})
+			}
 		}
 	}
 	return time.Duration(Union(spans)) * time.Millisecond
@@ -327,6 +347,7 @@ type TimeAccount struct {
 	Readiness       int64
 	Gap             int64
 	LocalCheck      int64 // the union of the readiness observation and static check spans
+	CheckUncharged  int64 // the union of the readiness, static, contract and model check spans
 }
 
 // Spent is the account Finish recorded; nil when it recorded none.
@@ -634,7 +655,8 @@ func (e *Evidence) Finish() error {
 	checks = subtractSpans(checks, setupSpans)
 	timedOut := append([]string{}, e.timedOut...)
 	acct := &TimeAccount{Elapsed: elapsed - setupMS, Setup: setupMS, Install: e.installMS, StaticUncharged: e.unchargedMS, Shaper: e.shaperTotal, Readiness: Union(intervals["readiness"]),
-		Static: Union(intervals["static"]), LocalCheck: Union(slices.Concat(intervals["readiness"], intervals["static"])), ModelChecks: Union(intervals["model_checks"]), Contract: Union(intervals["contract"])}
+		Static: Union(intervals["static"]), LocalCheck: Union(slices.Concat(intervals["readiness"], intervals["static"])), ModelChecks: Union(intervals["model_checks"]), Contract: Union(intervals["contract"]),
+		CheckUncharged: Union(slices.Concat(intervals["readiness"], intervals["static"], intervals["contract"], intervals["model_checks"]))}
 	if e.modelKnown {
 		model, tools := e.shaperModel, e.shaperTotal-e.shaperModel
 		acct.Model, acct.Tools = &model, &tools
@@ -650,6 +672,7 @@ func (e *Evidence) Finish() error {
 			"static_ms": acct.Static, "static_uncharged_ms": acct.StaticUncharged, "model_checks_ms": acct.ModelChecks, "own check seconds": float64(acct.Checks) / 1000, "acceptance timeout": timedOut, "contract_ms": acct.Contract, "readiness_ms": acct.Readiness, "gap_ms": acct.Gap,
 			"local_check_ms":     acct.LocalCheck,
 			"local_uncharged_ms": acct.LocalCheck,
+			"check_uncharged_ms": acct.CheckUncharged,
 		})
 		e.mu.Lock()
 		e.spent = acct

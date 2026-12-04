@@ -992,9 +992,10 @@ func (sh *shaping) releaseStaticKept() {
 }
 
 // chargedTime is the wall time since the shaping started less the cold runtime installation time and
-// less the union of the completed readiness observation and static check wall time.
+// less the union of the completed readiness, static, contract and model check wall time: the
+// shaper's own time.
 func (sh *shaping) chargedTime() time.Duration {
-	return max(0, sh.sinceStart()-sh.ev.InstallTime()-sh.ev.LocalUnchargedTime(sh.startedMS))
+	return max(0, sh.sinceStart()-sh.ev.InstallTime()-sh.ev.CheckUnchargedTime(sh.startedMS))
 }
 
 func (sh *shaping) elapsed() int64 { return sh.sinceStart().Milliseconds() / 1000 }

@@ -139,7 +139,7 @@ func TestTimeTargetPromptShapeTimeEventUnchanged(t *testing.T) {
 		ev.Interval("model_checks", b, b+60000)
 		ev.CheckSpan(b, b+60000)
 	})
-	if want := `{"acceptance timeout":[],"checks_ms":60000,"contract_ms":0,"elapsed_ms":160000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":0,"local_uncharged_ms":0,"model_checks_ms":60000,"own check seconds":60,"readiness_ms":0,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":0,"static_uncharged_ms":0}`; decisionOnly != want {
+	if want := `{"acceptance timeout":[],"check_uncharged_ms":60000,"checks_ms":60000,"contract_ms":0,"elapsed_ms":160000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":0,"local_uncharged_ms":0,"model_checks_ms":60000,"own check seconds":60,"readiness_ms":0,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":0,"static_uncharged_ms":0}`; decisionOnly != want {
 		t.Errorf("decision-only shape_time =\n%s\nwant\n%s", decisionOnly, want)
 	}
 	readinessStatic := account(func(ev *Evidence, clock *shpClock) {
@@ -150,7 +150,7 @@ func TestTimeTargetPromptShapeTimeEventUnchanged(t *testing.T) {
 		ev.Interval("static", b+200000, b+320000)
 		ev.CheckSpan(b, b+320000)
 	})
-	if want := `{"acceptance timeout":[],"checks_ms":320000,"contract_ms":0,"elapsed_ms":420000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":320000,"local_uncharged_ms":320000,"model_checks_ms":0,"own check seconds":320,"readiness_ms":300000,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":120000,"static_uncharged_ms":0}`; readinessStatic != want {
+	if want := `{"acceptance timeout":[],"check_uncharged_ms":320000,"checks_ms":320000,"contract_ms":0,"elapsed_ms":420000,"event":"shape_time","gap_ms":0,"install_ms":0,"local_check_ms":320000,"local_uncharged_ms":320000,"model_checks_ms":0,"own check seconds":320,"readiness_ms":300000,"setup_ms":0,"shaper_model_ms":null,"shaper_ms":100000,"shaper_tools_ms":null,"static_ms":120000,"static_uncharged_ms":0}`; readinessStatic != want {
 		t.Errorf("readiness and static shape_time =\n%s\nwant\n%s", readinessStatic, want)
 	}
 }

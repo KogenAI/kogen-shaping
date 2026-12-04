@@ -69,7 +69,7 @@ func TestBudgetStopStatesTheConfiguredBudget(t *testing.T) {
 	x := &shapeExec{t: t,
 		rounds: []func(int, string) (executor.RoundResult, error){
 			advance(20*time.Minute, result(bad)),
-			advance(4*time.Minute, result(shpFiles())),
+			advance(6*time.Minute, result(shpFiles())),
 		},
 		contract: []func(int, string) (executor.RoundResult, error){
 			func(n int, root string) (executor.RoundResult, error) {
@@ -101,7 +101,7 @@ func TestBudgetStopStatesTheConfiguredBudget(t *testing.T) {
 	shpEq(t, "budget lines", budgetLines, 1)
 	want := []string{
 		"attempt 1: gate validation, model request 1200 s, Kogen checks 0 s, 300 s remaining",
-		"attempt 2: gate contract, model request 240 s, Kogen checks 120 s, 0 s remaining, 60 s over",
+		"attempt 2: gate contract, model request 360 s, Kogen checks 120 s, 0 s remaining, 60 s over",
 	}
 	if !slices.Equal(attempts, want) {
 		t.Fatalf("attempt lines:\n%s\nwant:\n%s", strings.Join(attempts, "\n"), strings.Join(want, "\n"))
