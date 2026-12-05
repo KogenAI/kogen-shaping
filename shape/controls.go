@@ -620,25 +620,71 @@ func checkOverlayPath(tree, p string) error {
 	return nil
 }
 
-// commitOverlay commits the overlaid files in the copy tree, so its HEAD holds the
-// implementation as it does in Verify's copy, where the candidate is committed. A step that
-// reads HEAD then sees the same tree here as it will in Verify.
-func commitOverlay(tree string) error {
+// commitOverlay records the overlaid files in the copy tree as its only commit, so HEAD holds
+// the implementation exactly as Verify's copy holds the candidate: one parentless commit
+// (kogen-coordinator Materialize), with HEAD~1 absent in both. Only the overlays' own paths are
+// staged, from their bytes with no Git filters, so ignore rules and clean or eol filters cannot
+// change what is committed. A copy with no repository, as in recheck, is left as it is.
+func commitOverlay(tree string, overlays []controlsOverlay) error {
 	if _, err := os.Stat(filepath.Join(tree, ".git")); err != nil {
-		return nil // a plain copy with no repository has no HEAD to keep in step
+		return nil
 	}
 	env := append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(tree), "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=Kogen Verification", "GIT_AUTHOR_EMAIL=verification@kogen.invalid",
 		"GIT_COMMITTER_NAME=Kogen Verification", "GIT_COMMITTER_EMAIL=verification@kogen.invalid")
-	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "--allow-empty", "--no-verify", "-m", "Clean candidate verification"}} {
+	git := func(args ...string) (string, error) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir, cmd.Env = tree, env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("commit the overlaid implementation: git %s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
+		var out, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &stderr
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("commit the overlaid implementation: git %s: %v: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(out.String()), nil
+	}
+	seen := map[string]bool{}
+	for _, o := range overlays {
+		for _, m := range []map[string]string{o.files, o.patches} {
+			for p := range m {
+				if seen[p] {
+					continue
+				}
+				seen[p] = true
+				info, err := os.Lstat(filepath.Join(tree, filepath.FromSlash(p)))
+				if errors.Is(err, fs.ErrNotExist) {
+					if _, err := git("update-index", "--force-remove", "--", p); err != nil {
+						return err
+					}
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				id, err := git("hash-object", "-w", "--no-filters", "--", p)
+				if err != nil {
+					return err
+				}
+				mode := "100644"
+				if info.Mode()&0o111 != 0 {
+					mode = "100755"
+				}
+				if _, err := git("update-index", "--add", "--cacheinfo", mode+","+id+","+p); err != nil {
+					return err
+				}
+			}
 		}
 	}
-	return nil
+	treeID, err := git("write-tree")
+	if err != nil {
+		return err
+	}
+	commit, err := git("commit-tree", treeID, "-m", "Clean candidate verification")
+	if err != nil {
+		return err
+	}
+	_, err = git("update-ref", "HEAD", commit)
+	return err
 }
 
 // writeOverlay writes each file of an implementation over the copy, creating missing
@@ -820,7 +866,7 @@ func (x controlsExec) run(ctx context.Context, expected []project.Scenario, narr
 		}
 	}
 	if len(overlays) > 0 {
-		if err := commitOverlay(tree); err != nil {
+		if err := commitOverlay(tree, overlays); err != nil {
 			return res, err
 		}
 	}

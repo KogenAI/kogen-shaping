@@ -321,6 +321,10 @@ const controlsLooseDef = "Then('is-even: add of {int} and {int} gives an answer'
 // controlsHeadDef reads the committed calc.js: Verify commits the candidate, so it sees the
 // implementation there, and the correct-implementation run must see the same.
 const controlsHeadDef = "Then('is-even: the committed calc has no mul', function () {\n  const head = require('node:child_process').execFileSync('git', ['show', 'HEAD:calc.js'], {encoding: 'utf8'});\n  assert.ok(!head.includes('mul'), 'HEAD has mul');\n});\n"
+
+// controlsParentDef passes only when HEAD has a parent: Verify's copy is one parentless commit, so
+// it can never pass there, and the correct-implementation run must not pass it either.
+const controlsParentDef = "Then('is-even: the commit has a parent', function () {\n  let parent = true;\n  try { require('node:child_process').execFileSync('git', ['rev-parse', '--verify', '-q', 'HEAD~1'], {stdio: 'ignore'}); } catch (e) { parent = false; }\n  assert.ok(parent, 'HEAD has no parent');\n});\n"
 const controlsArityDef = "Then('is-even: calc takes {int} arguments', function (n) {\n  assert.strictEqual(require('../../calc').calc.length, n);\n});\n"
 
 func controlsCalc(ops ...string) string {
@@ -463,6 +467,10 @@ func TestWrongImplementationRealRuns(t *testing.T) {
 			correct: map[string]string{"calc.js": "exports.calc = (op, a, b) => {\n  if (op === 'add') return a + b;\n  if (op === 'sub') return a - b;\n  if (op === 'mul') return a * b;\n  return undefined;\n};\n"},
 			wrong:   controlsWrongs(exact, subOnly)},
 			[]string{`- add keeps working (kept) | request: add | problem: no pass is reachable: with the correct implementation in place, scenario "Add keeps working" fails at "And is-even: the committed calc has no mul": `}, 1},
+		{"a step that passes only while HEAD has a parent", controlsCandidate{
+			feature: controlsCalcFeature(exact, "And is-even: the commit has a parent"), steps: controlsExactDef + controlsParentDef,
+			correct: correct, wrong: controlsWrongs(exact, subOnly)},
+			[]string{`- add keeps working (kept) | request: add | problem: no pass is reachable: with the correct implementation in place, scenario "Add keeps working" fails at "And is-even: the commit has a parent": `}, 1},
 		{"no wrong implementation", controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef, correct: correct},
 			[]string{
 				"- add keeps working (kept) | request: add | problem: no wrong implementation in controls.json names a scenario of it. Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it.",
