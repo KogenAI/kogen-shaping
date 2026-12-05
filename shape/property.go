@@ -71,7 +71,7 @@ func propertySchema() map[string]any {
 	}
 }
 
-// parsePropertyReports is the properties of a valid "properties" field, or why it is not one.
+// parsePropertyReports is the properties of a valid "properties" field, or why it is not one; properties of kind kept are validated and dropped.
 func parsePropertyReports(v any) ([]propertyReport, string) {
 	list, ok := v.([]any)
 	if !ok {
@@ -141,6 +141,11 @@ func parsePropertyReports(v any) ([]propertyReport, string) {
 				return nil, "an issue has a field of the wrong type or value"
 			}
 			p.issues = append(p.issues, is)
+		}
+		// A property that only keeps existing behaviour is witnessed by the repository's configured
+		// checks staying green at Verify: it needs no scenario, wrong implementation or control run.
+		if p.kind == "kept" {
+			continue
 		}
 		out = append(out, p)
 	}

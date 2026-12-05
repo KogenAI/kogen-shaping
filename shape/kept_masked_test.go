@@ -108,26 +108,16 @@ Then('is-even: the summary says ran exactly once',function(){assert.equal(requir
 			}
 
 			published := exit == 0 && err == nil && f.exists(".kogen/local/readiness/is-even.json")
-			wantPublished := mode == "new-only" || mode == "kept-first"
+			wantPublished := true // a kept step is witnessed by the existing checks at Verify, not judged here
 			if published != wantPublished {
 				t.Fatalf("published=%v, want %v; exit=%d err=%v; feedback=%s", published, wantPublished, exit, err, feedback)
 			}
-			wantRuns := 2
+			wantRuns := 4
 			if mode == "new-only" {
 				wantRuns = 3
 			}
-			if mode == "kept-first" {
-				wantRuns = 4
-			}
 			if runs != wantRuns {
 				t.Fatalf("runs=%d, want %d; feedback=%s", runs, wantRuns, feedback)
-			}
-			if !wantPublished {
-				for _, text := range []string{"Mixed document", "line 4", "never runs on the unchanged tree", "studio_records", "own scenario"} {
-					if !strings.Contains(feedback, text) {
-						t.Errorf("feedback lacks %q: %s", text, feedback)
-					}
-				}
 			}
 			if f.read(".kogen/intents/is-even/acceptance.feature") != feature || f.read("features/steps/is-even__steps.js") != steps {
 				t.Fatal("Shape rewrote the draft scenarios or bindings")

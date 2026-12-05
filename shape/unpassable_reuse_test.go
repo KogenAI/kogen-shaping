@@ -12,9 +12,9 @@ import (
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
-// Exercise the real readiness gate and kept-repeat route with local control launches.
+// Exercise the real readiness gate with local control launches.
 func TestUnpassableCompletedReuse(t *testing.T) {
-	for _, mode := range []string{"repeat", "package", "tree", "skipped", "refusal", "error"} {
+	for _, mode := range []string{"package", "tree", "refusal", "error"} {
 		t.Run(mode, func(t *testing.T) {
 			f, sh, _, _ := unpassableFixture(t, "", []controlProbe{{name: "kept", body: "assert.equal(require('../../calc').value, 'expected');"}}, nil)
 			ctx := context.Background()

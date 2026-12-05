@@ -92,16 +92,12 @@ func TestShapeRepairRedMainTarget(t *testing.T) {
 	}
 }
 
-func TestShapeRepairKeepsOtherChecks(t *testing.T) {
+// An existing check that stays red is the repository's own checks' to catch at Verify; Shape
+// no longer turns a keep clause into a property it judges.
+func TestShapeRepairLeavesKeptChecksToVerify(t *testing.T) {
 	r := repairJourney(t, "Make the greeting polite. "+repairDeclared, "polite-A", "wrong-B")
-	if r.published {
-		t.Fatal("a kept check that is red on the unchanged tree was published")
-	}
-	if !strings.Contains(r.feedback, "Other stays") || !strings.Contains(r.feedback, "red on the unchanged tree") {
-		t.Fatalf("the broken kept check is not refused: %s", r.feedback)
-	}
-	if strings.Contains(r.feedback, "Greeting is polite (kept)") {
-		t.Fatalf("the repair target was treated as kept: %s", r.feedback)
+	if !r.published {
+		t.Fatalf("a kept check was judged at Shape: %s", r.feedback)
 	}
 }
 
@@ -139,16 +135,13 @@ func TestShapeRepairDeclarationForms(t *testing.T) {
 	}
 }
 
-func TestShapeRedMainWithoutRepairRefused(t *testing.T) {
+func TestShapeRedMainWithoutRepairIsNotJudgedAtShape(t *testing.T) {
 	r := repairJourney(t, "Make the greeting polite.", "polite-A", "rude-B")
-	if r.published {
-		t.Fatal("a red main without a repair declaration was published")
-	}
-	if !strings.Contains(r.feedback, "Greeting is polite") || !strings.Contains(r.feedback, "red on the unchanged tree") {
-		t.Fatalf("red main is not refused as before: %s", r.feedback)
+	if !r.published {
+		t.Fatalf("a red existing check was judged at Shape: %s", r.feedback)
 	}
 	if strings.Contains(r.progress, "repair target") {
-		t.Fatalf("a repair target was recorded without a declaration: %s", r.progress)
+		t.Fatalf("a repair target without a declaration: %s", r.progress)
 	}
 }
 

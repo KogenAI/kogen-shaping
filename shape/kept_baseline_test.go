@@ -10,7 +10,7 @@ import (
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
-func TestKeptStepRedOnBaselineIsRefusedDespiteRefutation(t *testing.T) {
+func TestKeptStepRedOnBaselineIsNotRefused(t *testing.T) {
 	f := newShpFx(t)
 	node := os.Getenv("KOGEN_NODE")
 	if node == "" {
@@ -32,6 +32,7 @@ func TestKeptStepRedOnBaselineIsRefusedDespiteRefutation(t *testing.T) {
 			map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent},
 			map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": feat},
 			map[string]any{"path": "features/steps/is-even__steps.js", "content": steps},
+			map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"synthetic fixture\"}\n"},
 		}}
 	}
 	prop := func(name, quote, k, scenario string, steps []any) map[string]any {
@@ -60,20 +61,14 @@ func TestKeptStepRedOnBaselineIsRefusedDespiteRefutation(t *testing.T) {
 	if b, e := os.ReadFile(trace); e == nil {
 		count = strings.Count(string(b), "run\n")
 	}
-	if published {
-		t.Fatal("kept assertion red on the baseline was published after a reviewer refutation")
+	if !published {
+		t.Fatalf("a kept step red on the baseline was refused: %s", strings.Join(outputs, "\n"))
 	}
-	if count != 2 {
-		t.Fatalf("readiness executions = %d, want 2", count)
+	if count != 1 {
+		t.Fatalf("readiness executions = %d, want 1: a kept step needs no repeated observation", count)
 	}
-	feedback := strings.Join(outputs, "\n")
-	for _, text := range []string{"B pins A", "line 3", "red on the unchanged tree", "wrong-A", "observed-A", "mark the behaviour as changed"} {
-		if !strings.Contains(feedback, text) {
-			t.Fatalf("feedback lacks %q: %s", text, feedback)
-		}
-	}
-	if strings.Contains(feedback, "C is new") {
-		t.Fatalf("new behaviour was refused: %s", feedback)
+	if strings.Contains(strings.Join(outputs, "\n"), "(kept)") {
+		t.Fatalf("a kept property was judged: %s", outputs)
 	}
 }
 

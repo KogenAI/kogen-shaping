@@ -177,7 +177,7 @@ func TestContractCheckNumbersPropertyProblemsAfterContradictions(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t, shpSubmit("c1", shpFiles()), ccCorrected("c2"), ccIntentOnly("c3"))
 	f.setFeatureReport("corrected-report", ccCorrectedFeature, "FAILED", 1)
-	prop := map[string]any{"property": "is_even is kept", "request": "calc.is_even(n)", "kind": "kept", "observable": true,
+	prop := map[string]any{"property": "is_even is kept", "request": "calc.is_even(n)", "kind": "new", "observable": true,
 		"scenarios": []any{"No such scenario"}, "decision": "", "issues": []any{}}
 	f.Prov.contract = []shpStep{
 		shpAnswer(shpCall("r1", SubmitContractReviewTool, map[string]any{"findings": []any{ccContradiction()}, "environment": []any{}, "properties": []any{prop}})),
@@ -190,9 +190,9 @@ func TestContractCheckNumbersPropertyProblemsAfterContradictions(t *testing.T) {
 	reqs := f.Prov.contractRequests()
 	shpContains(t, "review input", ccInput(reqs[0]), "\n\n# Request\n\nAdd calc.is_even(n).\n\n# Questions and answers\n\nnone")
 	shpContains(t, "confirmation", ccInput(reqs[1]), "\n\n# Findings to verify\n\n1. scenario: Even numbers")
-	shpContains(t, "confirmation", ccInput(reqs[1]), "\n2. property: is_even is kept (kept) | request: calc.is_even(n) | problem: no scenario exercises it")
+	shpContains(t, "confirmation", ccInput(reqs[1]), "\n2. property: is_even is kept (new) | request: calc.is_even(n) | problem: no scenario exercises it")
 	feedback := shpOutputs(f.Prov.requests()[1])["c1"]
-	shpEq(t, "feedback", feedback, propertyHeadline(1)+"\n- is_even is kept (kept) | request: calc.is_even(n) | problem: no scenario exercises it | confirmed: no scenario\n"+
+	shpEq(t, "feedback", feedback, propertyHeadline(1)+"\n- is_even is kept (new) | request: calc.is_even(n) | problem: no scenario exercises it | confirmed: no scenario\n"+
 		"- fix for property is_even is kept: add a scenario whose Then step observes it, or, when no automatic step can observe it, record in a Decision that it needs human evaluation")
 	reviews := ccReviews(f)
 	if len(reviews) != 2 || reviews[0]["result"] != "refused" || reviews[0]["evidenced"] != float64(1) || reviews[0]["confirmed"] != float64(0) {
