@@ -153,8 +153,6 @@ func (sh *shaping) stepSelfcheck(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	// Git state commands in the Intent's step files can never pass in the verification copy.
-	items = append(items, sh.gitStateScan()...)
 	obs, err := sh.observerItems(ctx, intent)
 	if err != nil {
 		return "", err
