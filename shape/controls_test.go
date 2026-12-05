@@ -317,6 +317,10 @@ const controlsStepsHeader = "const {Then} = require('@cucumber/cucumber');\ncons
 
 const controlsExactDef = "Then('is-even: {word} of {int} and {int} is {int}', function (op, a, b, want) {\n  assert.strictEqual(require('../../calc').calc(op, a, b), want);\n});\n"
 const controlsLooseDef = "Then('is-even: add of {int} and {int} gives an answer', function (a, b) {\n  const answer = require('../../calc').calc('add', a, b);\n  assert.notStrictEqual(answer, null);\n});\n"
+
+// controlsHeadDef reads the committed calc.js: Verify commits the candidate, so it sees the
+// implementation there, and the correct-implementation run must see the same.
+const controlsHeadDef = "Then('is-even: the committed calc has no mul', function () {\n  const head = require('node:child_process').execFileSync('git', ['show', 'HEAD:calc.js'], {encoding: 'utf8'});\n  assert.ok(!head.includes('mul'), 'HEAD has mul');\n});\n"
 const controlsArityDef = "Then('is-even: calc takes {int} arguments', function (n) {\n  assert.strictEqual(require('../../calc').calc.length, n);\n});\n"
 
 func controlsCalc(ops ...string) string {
@@ -454,6 +458,11 @@ func TestWrongImplementationRealRuns(t *testing.T) {
 			[]string{
 				`- add keeps working (kept) | request: add | problem: no pass is reachable: with the correct implementation in place, scenario "Add keeps working" fails at "Then is-even: add of 2 and 3 is 5": Expected values to be strictly equal:`,
 				`- sub keeps working (kept) | request: sub | problem: no pass is reachable: with the correct implementation in place, scenario "Sub keeps working" fails at "Then is-even: sub of 5 and 3 is 2": Expected values to be strictly equal:`}, 1},
+		{"a step that passes only while HEAD holds the old code", controlsCandidate{
+			feature: controlsCalcFeature(exact, "And is-even: the committed calc has no mul"), steps: controlsExactDef + controlsHeadDef,
+			correct: map[string]string{"calc.js": "exports.calc = (op, a, b) => {\n  if (op === 'add') return a + b;\n  if (op === 'sub') return a - b;\n  if (op === 'mul') return a * b;\n  return undefined;\n};\n"},
+			wrong:   controlsWrongs(exact, subOnly)},
+			[]string{`- add keeps working (kept) | request: add | problem: no pass is reachable: with the correct implementation in place, scenario "Add keeps working" fails at "And is-even: the committed calc has no mul": `}, 1},
 		{"no wrong implementation", controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef, correct: correct},
 			[]string{
 				"- add keeps working (kept) | request: add | problem: no wrong implementation in controls.json names a scenario of it. Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it.",

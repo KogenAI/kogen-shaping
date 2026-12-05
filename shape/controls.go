@@ -620,6 +620,27 @@ func checkOverlayPath(tree, p string) error {
 	return nil
 }
 
+// commitOverlay commits the overlaid files in the copy tree, so its HEAD holds the
+// implementation as it does in Verify's copy, where the candidate is committed. A step that
+// reads HEAD then sees the same tree here as it will in Verify.
+func commitOverlay(tree string) error {
+	if _, err := os.Stat(filepath.Join(tree, ".git")); err != nil {
+		return nil // a plain copy with no repository has no HEAD to keep in step
+	}
+	env := append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(tree), "GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=Kogen Verification", "GIT_AUTHOR_EMAIL=verification@kogen.invalid",
+		"GIT_COMMITTER_NAME=Kogen Verification", "GIT_COMMITTER_EMAIL=verification@kogen.invalid")
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "--allow-empty", "--no-verify", "-m", "Clean candidate verification"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = tree, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("commit the overlaid implementation: git %s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
 // writeOverlay writes each file of an implementation over the copy, creating missing
 // directories, then applies each patch to its file with git apply --recount; no component of a path may
 // be a symlink, and a patch may change only the file it is given for.
@@ -796,6 +817,11 @@ func (x controlsExec) run(ctx context.Context, expected []project.Scenario, narr
 		if err := writeOverlay(tree, o); err != nil {
 			errors.As(err, &res.patch)
 			return res, nil
+		}
+	}
+	if len(overlays) > 0 {
+		if err := commitOverlay(tree); err != nil {
+			return res, err
 		}
 	}
 	env := map[string]string{}
