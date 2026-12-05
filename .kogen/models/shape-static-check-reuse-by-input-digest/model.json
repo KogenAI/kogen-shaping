@@ -1,0 +1,11 @@
+{
+  "None": false,
+  "Path": ".kogen/models/shape-static-check-reuse-by-input-digest/model.qnt",
+  "Invariants": [
+    "SafeHits",
+    "SkipAllHits"
+  ],
+  "Seed": "42",
+  "Samples": "300",
+  "Steps": "12"
+}

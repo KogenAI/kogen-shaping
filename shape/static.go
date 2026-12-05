@@ -61,6 +61,7 @@ var staticRunCommand = func(ctx context.Context, s *sys.Session, command, dir st
 
 // staticCheck is the result of one configured check.
 type staticCheck struct {
+	Reused bool     `json:"reused"`
 	Name   string   `json:"name"`
 	Run    string   `json:"run"`
 	Status string   `json:"status"`
@@ -97,7 +98,7 @@ type staticRun struct {
 	// CopyMS is the wall time to build the fresh copy and its seeded dependencies; 0 when no copy was made.
 	CopyMS int64 `json:"copy_ms"`
 
-	attempt int // the submission that ran it (Shape)
+	executed bool // a selected check ran, for readiness overlap accounting
 	// kept is the prepared copy this run leaves for the session (nil: the copy was removed).
 	kept *staticPreparedCopy
 }
@@ -285,9 +286,8 @@ type staticGateRunner struct {
 	judged func(string)
 	redact *verify.Redactor
 	base   *staticBaseMemo
-	// timeouts is the session's memory of timed-out checks; nil (Approve) remembers nothing.
-	timeouts *staticTimeoutMemo
-	round    int // the Shape submission this run belongs to
+	passes map[staticPassKey]staticPass
+	round  int
 	// now is the shaping clock and uncharged receives the wall time of a timed-out check on it;
 	// both nil (Approve) measure and record nothing.
 	now       func() time.Time
@@ -298,35 +298,6 @@ type staticGateRunner struct {
 	// removed at the end of the run. kept is the copy the session holds; Approve keeps none.
 	keepCopy bool
 	kept     *staticPreparedCopy
-}
-
-// staticTimeoutMemo remembers, for one Shape session only, the checks whose run timed out: by check
-// name, command line and the digest of the candidate's lockfiles and manifests, with the round whose
-// run timed out. It is never written to a file.
-type staticTimeoutMemo struct {
-	rounds map[string]int
-}
-
-func staticTimeoutKey(name, run, digest string) string {
-	return name + "\x00" + run + "\x00" + digest
-}
-
-func (m *staticTimeoutMemo) lookup(name, run, digest string) (int, bool) {
-	if m == nil {
-		return 0, false
-	}
-	r, ok := m.rounds[staticTimeoutKey(name, run, digest)]
-	return r, ok
-}
-
-func (m *staticTimeoutMemo) store(name, run, digest string, round int) {
-	if m == nil {
-		return
-	}
-	if m.rounds == nil {
-		m.rounds = map[string]int{}
-	}
-	m.rounds[staticTimeoutKey(name, run, digest)] = round
 }
 
 // staticLockNames are the lockfiles and manifests the build cache of verify keys on.
@@ -831,6 +802,20 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		run.Outcome = staticNone
 		return run, nil
 	}
+	keys := g.reusePasses(ctx, run)
+	selected = selected[:0]
+	for _, c := range run.Checks {
+		if c.Status == staticNotRun {
+			g.progress(fmt.Sprintf("kogen: static check %s not run: it runs the test suite", c.Name))
+		} else if !c.Reused {
+			selected = append(selected, c.Name)
+		}
+	}
+	if len(selected) == 0 {
+		run.Outcome, run.kept = staticChecked, g.kept
+		run.Files, err = g.staticTreeFiles(tree, paths)
+		return run, err
+	}
 	copyStart := time.Now()
 	var dir string
 	var allPaths []string
@@ -913,20 +898,13 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	}
 	opts := sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true}
 	baseTree := ""
-	digest := lockDigest(dir, allPaths)
 
 	for i := range run.Checks {
 		c := &run.Checks[i]
-		if c.Status == staticNotRun {
-			g.progress(fmt.Sprintf("kogen: static check %s not run: it runs the test suite", c.Name))
+		if c.Status == staticNotRun || c.Reused {
 			continue
 		}
-		if timedOutRound, skip := g.timeouts.lookup(c.Name, c.Run, digest); skip {
-			reason := fmt.Sprintf("timed out after %d s in round %d; not run again in this session", int(verify.StepTimeout.Seconds()), timedOutRound)
-			c.Status, c.Reason = staticUnavailable, reason
-			g.progress(fmt.Sprintf("kogen: static check %s unavailable: %s", c.Name, reason))
-			continue
-		}
+		run.executed = true
 		checkStart := time.Now()
 		shapingStart := g.shapingNow()
 		res, err := staticRunCommand(ctx, g.s, c.Run, dir, opts)
@@ -945,14 +923,14 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		c.Output = g.bounded(res.Output)
 		if reason, unavailable := staticUnavailableReason(res); unavailable {
 			c.Status, c.Reason = staticUnavailable, reason
-			if res.TimedOut {
-				g.timeouts.store(c.Name, c.Run, digest, g.round)
-			}
 			g.progress(fmt.Sprintf("kogen: static check %s unavailable: %s; the shaped files are not established by this check", c.Name, reason))
 			continue
 		}
 		if res.Status == 0 {
 			c.Status = staticPassed
+			if keys[i].digest != "" {
+				g.passes[keys[i]] = staticPass{*c, g.round}
+			}
 			g.progress(fmt.Sprintf("kogen: static check %s passed", c.Name))
 			continue
 		}
@@ -1061,42 +1039,36 @@ func (r *staticRun) refusal() (string, []string) {
 		"Resubmitting this package unchanged is refused again.", failing), problems
 }
 
-// staticChecks is the gate in a files submission: it runs the checks on the candidate or reuses
-// the result for the identical one, and refuses an attributable defect.
+// staticChecks judges this Shape submission, with pass reuse limited to this session.
 func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outcome, error) {
 	head := sh.repo.Head()
 	tree, err := sh.repo.Tree(head, nil)
 	if err != nil {
 		return "", outcome{}, err
 	}
-	run, reused := sh.staticLast, false
-	if run != nil && run.Head == head && run.Tree == tree {
-		reused = true
-		sh.progress(fmt.Sprintf("kogen: static checks: the candidate is unchanged since submission %d; their result stands", run.attempt))
-	} else {
-		g := newStaticGateRunner(sh.s, sh.repo, sh.rd, sh.cfg, sh.root, sh.slug, sh.progress)
-		g.judged = sh.bareProgress
-		g.keepCopy, g.kept = sh.keepStaticCopy, sh.staticKept
-		if sh.staticTimeouts == nil {
-			sh.staticTimeouts = &staticTimeoutMemo{}
-		}
-		g.timeouts, g.round = sh.staticTimeouts, sh.submissions
-		g.now, g.uncharged, g.timedOut = sh.ev.clock, sh.ev.StaticUncharged, sh.ev.CheckTimedOut
-		if run, err = g.run(ctx, head, tree, hash); err != nil {
-			return "", outcome{}, err
-		}
-		if sh.keepStaticCopy {
-			if prev := sh.staticKept; prev != nil && (run.kept == nil || run.kept.dir != prev.dir) {
-				releaseStaticCopy(sh.rd, prev) // the fresh copy removes the directory it replaces
-			}
-			sh.staticKept = run.kept
-		}
-		run.attempt = sh.submissions
-		sh.staticLast = run
-		if err := writeStaticRecord(sh.root, sh.slug, run); err != nil {
-			return "", outcome{}, err
-		}
+	g := newStaticGateRunner(sh.s, sh.repo, sh.rd, sh.cfg, sh.root, sh.slug, sh.progress)
+	g.judged = sh.bareProgress
+	g.keepCopy, g.kept = sh.keepStaticCopy, sh.staticKept
+	if sh.staticPasses == nil {
+		sh.staticPasses = map[staticPassKey]staticPass{}
 	}
+	g.passes, g.round = sh.staticPasses, sh.submissions
+	g.now, g.uncharged, g.timedOut = sh.ev.clock, sh.ev.StaticUncharged, sh.ev.CheckTimedOut
+	run, err := g.run(ctx, head, tree, hash)
+	if err != nil {
+		return "", outcome{}, err
+	}
+	if sh.keepStaticCopy {
+		if prev := sh.staticKept; prev != nil && (run.kept == nil || run.kept.dir != prev.dir) {
+			releaseStaticCopy(sh.rd, prev)
+		}
+		sh.staticKept = run.kept
+	}
+	sh.staticLast = run
+	if err := writeStaticRecord(sh.root, sh.slug, run); err != nil {
+		return "", outcome{}, err
+	}
+	reused := run.Outcome == staticChecked && !run.executed
 	sh.ev.Record(map[string]any{"event": "static_checks", "attempt": sh.submissions, "outcome": run.Outcome, "reused": reused, "dir": run.Dir,
 		"head": run.Head, "tree": run.Tree, "sha256": run.SHA256, "files": run.Files, "checks": run.Checks, "copy_ms": run.CopyMS})
 	if run.Outcome != staticRefused {

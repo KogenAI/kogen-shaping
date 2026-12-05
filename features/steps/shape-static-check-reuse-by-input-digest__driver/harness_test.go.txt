@@ -1,0 +1,206 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// Shape's scripted provider submits the same owned files twice. Its literal
+// refusal keeps both submissions on the static gate path, away from readiness
+// acknowledgment. Only the selected edit or version change is made between them.
+func TestStaticInputReuseJourney(t *testing.T) {
+	kind := os.Getenv("STATIC_INPUT_CASE")
+	f := newShpFx(t, shpSubmit("s1", shpFiles()), shpSubmit("s2", shpFiles()))
+	f.write("cli/go.mod", "module example.test/cli\n\ngo 1.27.2\n")
+	f.write("cli/go.sum", "")
+	f.write("cli/main.go", "package main\n\nfunc main() {}\n")
+	f.write("beam/mix.exs", "defmodule Fixture.MixProject do\n  use Mix.Project\n  def project, do: [app: :fixture, version: \"0.1.0\"]\nend\n")
+	f.write("beam/lib/example.ex", "defmodule Example do\n  def value, do: 1\nend\n")
+	f.write("beam/mix.lock", "%{}\n")
+	config := `version: 1
+commands:
+  setup: ['sh setup.sh']
+  checks:
+    - {name: go-vet, run: '(cd cli && go vet ./...)'}
+    - {name: go-build, run: '(cd cli && go build ./...)'}
+    - {name: format, run: '(cd beam && mix format --check-formatted)'}
+    - {name: compile, run: '(cd beam && mix compile)'}
+`
+	if kind == "custom" {
+		config += "    - {name: custom-script, run: 'sh custom.sh'}\n"
+		f.write("custom.sh", "sleep 0.02\n")
+	}
+	f.write(".kogen/project.yaml", config+"  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+	f.write("setup.sh", `case "${PWD##*/}" in kogen-static-*)
+  cat "$STATIC_INPUT_AUX/round" >> "$STATIC_INPUT_AUX/setup"
+  sleep 0.02;;
+esac
+`)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "Go and Mix fixture")
+
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(f.Aux, name), []byte(text), 0o755); err != nil {
+			t.Error(err)
+		}
+	}
+	read := func(path string) json.RawMessage {
+		b, err := os.ReadFile(path)
+		if err != nil || !json.Valid(b) {
+			t.Errorf("reading the static record: %v", err)
+			return nil
+		}
+		return b
+	}
+	put("round", "1\n")
+	put("version", "go version go1.27.2 linux/amd64\n")
+	put("go", `#!/bin/sh
+case "$1" in
+version) cat "$STATIC_INPUT_AUX/version";;
+vet|build)
+  sleep 0.02
+  if [ "$1" = vet ] && [ -f "$STATIC_INPUT_AUX/unavailable" ] && [ "$(cat "$STATIC_INPUT_AUX/round")" = 1 ]; then
+    exit 127
+  fi
+  if [ "$1" = vet ] && [ -f "$STATIC_INPUT_AUX/fail" ] && [ -f ../features/steps/is-even__steps.js ]; then
+    echo 'features/steps/is-even__steps.js:2:1: fixture vet error'
+    exit 1
+  fi;;
+*) exec "$STATIC_INPUT_REAL_GO" "$@";;
+esac
+`)
+	put("mix", "#!/bin/sh\nsleep 0.02\n")
+	put("elixir", "#!/bin/sh\nprintf 'Erlang/OTP 27\\nElixir 1.18.0\\n'\n")
+	if kind == "failed" {
+		put("fail", "")
+	}
+	if kind == "unavailable" {
+		put("unavailable", "")
+	}
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Env = append(f.Env, "PATH="+f.Aux+string(os.PathListSeparator)+os.Getenv("PATH"), "STATIC_INPUT_AUX="+f.Aux, "STATIC_INPUT_REAL_GO="+goBin)
+
+	if kind == "boundaries" {
+		staticInputBoundaries(t, f)
+		return
+	}
+
+	var once sync.Once
+	var first json.RawMessage
+	literal := orderLiteralRefusal()
+	f.Prov.route = func(req map[string]any) *shpStep {
+		if literalRequest(req) {
+			return &literal
+		}
+		if _, ok := shpOutputs(req)["s1"]; ok {
+			once.Do(func() {
+				first = read(staticRecordPath(f.Root, shpSlug))
+				put("round", "2\n")
+				switch kind {
+				case "elixir":
+					f.write("beam/lib/example.ex", "defmodule Example do\n  def value, do: 2\nend\n")
+				case "go":
+					f.write("cli/main.go", "package main\n\nfunc main() { println(2) }\n")
+				case "lock":
+					f.write("cli/go.sum", "\n")
+				case "version":
+					put("version", "go version go1.27.3 linux/amd64\n")
+				}
+			})
+		}
+		return nil
+	}
+	_, _ = f.shape(orderCodeRequest) // the provider stops after two submissions
+	events := shpNamed(f.events(), "static_checks")
+	if len(events) != 2 || first == nil {
+		t.Fatalf("need two static gate rounds, got %d\n%s", len(events), f.Stderr)
+	}
+	changed, err := f.Repo.Changed(events[0]["tree"].(string), events[1]["tree"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedback := map[string]string{}
+	for _, req := range f.Prov.requests() {
+		for id, text := range shpOutputs(req) {
+			if id == "s1" || id == "s2" {
+				feedback[id] = strings.SplitN(text, "\n\n", 2)[0]
+			}
+		}
+	}
+	setup, err := os.ReadFile(filepath.Join(f.Aux, "setup"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{
+		"events": events, "changed": append([]string{}, changed...), "progress": f.Stderr.String(),
+		"records": []json.RawMessage{first, read(staticRecordPath(f.Root, shpSlug))},
+		"setup":   strings.Fields(string(setup)), "feedback": feedback,
+	})
+	writeStaticInputObservation(t, b, err)
+}
+
+func writeStaticInputObservation(t *testing.T, data []byte, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("STATIC_INPUT_OBSERVATION"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Run the actual submission gate with independent Shape session states.
+// Swap loaded commands in memory so their identities can vary without changing
+// the candidate or adding a production feature for hot-reloading configuration.
+func staticInputBoundaries(t *testing.T, f *shpFx) {
+	fresh := func() *shaping {
+		f.newSession()
+		sh := f.shaping()
+		sh.rd = &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: sh.cfg}
+		return sh
+	}
+	round := func(sh *shaping, n int) {
+		sh.submissions = n
+		if _, _, err := sh.staticChecks(context.Background(), "fixture package"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := fresh()
+	round(a, 1)
+	a.cfg.Checks[0].Name = "vet-renamed"
+	a.cfg.Checks[1].Run = "(cd cli && go build -trimpath ./...)"
+	round(a, 2)
+
+	// A second session on the same candidate keeps the previous record on disk.
+	// Use a different first-round identity so a round-two hit on the original
+	// keys could only come from the earlier session.
+	b := fresh()
+	name, command := b.cfg.Checks[0].Name, b.cfg.Checks[1].Run
+	b.cfg.Checks[0].Name = "vet-fresh"
+	b.cfg.Checks[1].Run = "(cd cli && go build -v ./...)"
+	round(b, 1)
+	b.cfg.Checks[0].Name, b.cfg.Checks[1].Run = name, command
+	round(b, 2)
+
+	// The checks still execute on a materializable tree, but this eligible
+	// subtree has a link to bytes that do not exist in the candidate.
+	if err := os.Symlink("missing-source", filepath.Join(f.Root, "cli", "unreadable")); err != nil {
+		t.Fatal(err)
+	}
+	c := fresh()
+	round(c, 1)
+	round(c, 2)
+	data, err := json.Marshal(map[string]any{"events": shpNamed(f.events(), "static_checks")})
+	writeStaticInputObservation(t, data, err)
+}

@@ -949,8 +949,8 @@ type shaping struct {
 	// readinessObserver is a test seam: when set, it is called instead of certify for every
 	// readiness observation of a package.
 	readinessObserver func(ctx context.Context, files []string) (certification, error)
-	staticLast        *staticRun         // the last run of the static gate, reused for the identical candidate
-	staticTimeouts    *staticTimeoutMemo // timed-out static checks of this session only; never persisted
+	staticLast        *staticRun                   // the last static observation, for overlap accounting
+	staticPasses      map[staticPassKey]staticPass // passed checks of this Shape session only
 	// keepStaticCopy marks Shape: its prepared static-check copy (staticKept) is kept between
 	// rounds and released when the session ends, errors or is cancelled. Refine's checks keep none.
 	keepStaticCopy   bool
@@ -2579,7 +2579,7 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 	}
 	if run != nil {
 		// A static result reused without running ran no process beside the observation.
-		staticRan := sh.staticLast != lastStatic && sh.staticLast != nil && len(sh.staticLast.Checks) > 0
+		staticRan := sh.staticLast != lastStatic && sh.staticLast != nil && sh.staticLast.executed
 		run.overlapped = (staticRan && sh.overlapSince(run, "static", staticBefore)) || sh.overlapSince(run, "model_checks", modelBefore)
 	}
 	if ask := sh.guaranteeAsk; ask != nil {

@@ -12,10 +12,11 @@ import (
 	"github.com/KogenAI/kogen-loop/sys"
 )
 
-// A timed-out static check is remembered for the running session only: these tests shape a request
-// through the real entry point with a scripted shaper and fake check commands.
+// A timed-out static check is not a reusable pass: it runs again whenever it is selected, in the
+// same session and in a new one. These tests shape a request through the real entry point with a
+// scripted shaper and fake check commands.
 
-const stmReason = "timed out after 120 s in round 1; not run again in this session"
+const stmTimeoutReason = "timed out after 120 s"
 
 type stmCheckFn func(n int) sys.Result
 
@@ -111,26 +112,29 @@ func (s *stmFixture) shapeOnce(t *testing.T) {
 	}
 }
 
-func TestStaticTimeoutMemoryNotRepeated(t *testing.T) {
+// stmTimedOut asserts the entry of a check that ran and timed out: unavailable, measured, not reused.
+func stmTimedOut(t *testing.T, c map[string]any, round int) {
+	t.Helper()
+	if c["status"] != "unavailable" || c["wall_ms"].(float64) <= 0 || c["reason"] != stmTimeoutReason || c["reused"] != false {
+		t.Fatalf("round %d entry: %v", round, c)
+	}
+}
+
+func TestStaticTimeoutRetriedInSession(t *testing.T) {
 	s := stmNew(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, "c1", "c2")
 	s.shapeOnce(t)
-	if n := s.count("slow"); n != 1 {
-		t.Fatalf("slow started %d times, want 1", n)
+	if n := s.count("slow"); n != 2 {
+		t.Fatalf("slow started %d times, want 2", n)
 	}
 	ev := s.events()
-	first, second := stmEntry(t, ev, 1, "slow"), stmEntry(t, ev, 2, "slow")
-	if first["status"] != "unavailable" || first["wall_ms"].(float64) <= 0 {
-		t.Fatalf("round 1 entry: %v", first)
-	}
-	if second["status"] != "unavailable" || second["wall_ms"].(float64) != 0 || second["reason"] != stmReason || second["exit"] != nil || second["output"] != "" {
-		t.Fatalf("round 2 entry: %v", second)
-	}
-	line := "kogen: static check slow unavailable: " + stmReason
-	if got := strings.Count(s.Stderr.String(), line+" ("); got != 1 {
+	stmTimedOut(t, stmEntry(t, ev, 1, "slow"), 1)
+	stmTimedOut(t, stmEntry(t, ev, 2, "slow"), 2)
+	line := "kogen: static check slow unavailable: " + stmTimeoutReason + "; the shaped files are not established by this check"
+	if got := strings.Count(s.Stderr.String(), line+" ("); got != 2 {
 		t.Fatalf("progress line printed %d times:\n%s", got, s.Stderr.String())
 	}
 	rec, err := os.ReadFile(filepath.Join(s.Root, ".kogen/local/static-checks/"+shpSlug+".json"))
-	if err != nil || !strings.Contains(string(rec), stmReason) {
+	if err != nil || !strings.Contains(string(rec), stmTimeoutReason) {
 		t.Fatalf("static-checks record: %v\n%s", err, rec)
 	}
 	if got := shpNamed(ev, "static_checks")[1]["outcome"]; got != "unknown" {
@@ -177,37 +181,21 @@ func TestStaticTimeoutMemoryKeepsFailedChecks(t *testing.T) {
 	if got := stmEntry(t, ev, 2, "bad"); got["status"] != "passed" || got["wall_ms"].(float64) <= 0 {
 		t.Fatalf("bad in round 2: %v", got)
 	}
-	if got := stmEntry(t, ev, 2, "slow"); got["status"] != "unavailable" || got["wall_ms"].(float64) != 0 {
-		t.Fatalf("slow in round 2: %v", got)
-	}
-	if n := s.count("slow"); n != 1 {
-		t.Fatalf("slow started %d times, want 1", n)
+	stmTimedOut(t, stmEntry(t, ev, 2, "slow"), 2)
+	if n := s.count("slow"); n != 2 {
+		t.Fatalf("slow started %d times, want 2", n)
 	}
 }
 
-func TestStaticTimeoutMemoryResetsOnLockChangeAndNewSession(t *testing.T) {
-	// A check that passes rewrites mix.lock during round 2, so round 3's candidate has another lock.
-	var s *stmFixture
-	writer := func(n int) sys.Result {
-		if n == 2 {
-			if err := os.WriteFile(filepath.Join(s.Root, "mix.lock"), []byte("%{\"dep\" => 2}\n"), 0o644); err != nil {
-				t.Error(err)
-			}
-		}
-		return sys.Result{}
-	}
-	s = stmNew(t, []string{"slow", "writer"}, map[string]stmCheckFn{"slow": stmTimeout, "writer": writer}, "c1", "c2", "c3")
+func TestStaticTimeoutRetriedAcrossRoundsAndSessions(t *testing.T) {
+	s := stmNew(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, "c1", "c2", "c3")
 	s.shapeOnce(t)
 	ev := s.events()
-	if got := stmEntry(t, ev, 2, "slow"); got["wall_ms"].(float64) != 0 || got["reason"] != stmReason {
-		t.Fatalf("round 2: %v", got)
+	for n := 1; n <= 3; n++ {
+		stmTimedOut(t, stmEntry(t, ev, n, "slow"), n)
 	}
-	third := stmEntry(t, ev, 3, "slow")
-	if third["wall_ms"].(float64) <= 0 || strings.Contains(third["reason"].(string), "not run again") {
-		t.Fatalf("round 3 must run the check again: %v", third)
-	}
-	if n := s.count("slow"); n != 2 {
-		t.Fatalf("slow started %d times, want 2", n)
+	if n := s.count("slow"); n != 3 {
+		t.Fatalf("slow started %d times, want 3", n)
 	}
 
 	// A new session on the same tree starts with no memory.
@@ -217,10 +205,9 @@ func TestStaticTimeoutMemoryResetsOnLockChangeAndNewSession(t *testing.T) {
 	before := len(shpNamed(n.events(), "static_checks"))
 	n.shapeOnce(t)
 	ev = n.events()
-	if got := n.count("slow"); got != 2 {
-		t.Fatalf("slow started %d times over two sessions, want 2", got)
+	if got := n.count("slow"); got != 4 {
+		t.Fatalf("slow started %d times over two sessions, want 4", got)
 	}
-	if got := stmEntry(t, ev, before+1, "slow"); got["wall_ms"].(float64) <= 0 || strings.Contains(got["reason"].(string), "not run again") {
-		t.Fatalf("new session round 1: %v", got)
-	}
+	stmTimedOut(t, stmEntry(t, ev, before+1, "slow"), 1)
+	stmTimedOut(t, stmEntry(t, ev, before+2, "slow"), 2)
 }

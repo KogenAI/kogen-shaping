@@ -82,8 +82,9 @@ func TestShapeTimeStaticTimeoutsSummed(t *testing.T) {
 	}
 }
 
-// TestShapeTimeReportsUncharged: a timed-out static check is reported in static_uncharged_ms, and a
-// shaping whose wall clock is far past the target is not refused for it.
+// TestShapeTimeReportsUncharged: a timed-out static check is reported in static_uncharged_ms in
+// every round it runs (a timeout is not a reusable pass), and a shaping whose wall clock is far
+// past the target is not refused for it.
 func TestShapeTimeReportsUncharged(t *testing.T) {
 	clock := newBudgetClock()
 	s := stmNew(t, []string{"slow", "ok"}, stcFns(clock, map[string]stcSpec{
@@ -96,7 +97,7 @@ func TestShapeTimeReportsUncharged(t *testing.T) {
 		t.Fatalf("the elapsed target refused shaping: %v", e)
 	}
 	times := shpNamed(s.events(), "shape_time")
-	if len(times) != 1 || stcMS(t, times[0], "static_uncharged_ms") != 120000 || stcMS(t, times[0], "static_ms") < 120000 {
+	if len(times) != 1 || stcMS(t, times[0], "static_uncharged_ms") != 240000 || stcMS(t, times[0], "static_ms") < 240000 {
 		t.Fatalf("shape_time: %v", times)
 	}
 	if got := stcMS(t, times[0], "local_check_ms"); got < 120000 {

@@ -373,8 +373,8 @@ func TestStaticChecksAttribution(t *testing.T) {
 	if !slices.Contains(files, step) || !slices.Contains(files, project.IntentMDPath(approveSlug)) || slices.Contains(files, "app.txt") || !slices.IsSorted(files) {
 		t.Errorf("shaped files %v", files)
 	}
-	if want := "kogen: running static checks on the shaped files in a fresh copy: steps, stale, located, absent, restored"; progress[0] != want {
-		t.Errorf("first progress line %q", progress[0])
+	if want := "kogen: running static checks on the shaped files in a fresh copy: steps, stale, located, absent, restored"; !slices.Contains(progress, want) {
+		t.Errorf("no progress line %q in %q", want, progress)
 	}
 	for _, line := range []string{
 		"kogen: static check steps failed (exit 1) because of the shaped files: " + step,
