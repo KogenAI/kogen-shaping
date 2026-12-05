@@ -41,11 +41,8 @@ func TestRequestFindingsOutcomes(t *testing.T) {
 		{"long name", request("1. " + strings.Repeat("word ", 50) + "Outcome: x is 1."), []string{"scenario 1 (request line 4) has a 249-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading"}},
 		{"name at the limit", request("1. " + strings.Repeat("a", 200) + ". Outcome: x is 1."), nil},
 		{"details under their own heading", request("1. Name one. Outcome: a is 1.", "2. Name two. Outcome: b is 2.", "", "## Check details", "", "For scenario 1: "+strings.Repeat("detail ", 40)+"Outcome: a is 1."), nil},
-		{"missing path", "Use `src/none.py` and `calc.js`.\n", []string{"`src/none.py`"}},
 		{"routes and code are not paths", "Serve `/api/users`, call `calc.add(1)` and `1.5`, see `calc.js`.\n", nil},
 		{"bare file name below the root and a qualified identifier", "Change `session.go` so `executor.Input` carries it.\n", nil},
-		{"bare file name nowhere in the checkout", "Change `nothere.go`.\n", []string{"`nothere.go` does not exist in the checkout"}},
-		{"a path with a slash is from the root", "Change `./session.go`.\n", []string{"`./session.go` does not exist in the checkout"}},
 		{"outside the acceptance section", "## Notes\n1. one\n2. two\n", nil},
 	}
 	for _, c := range cases {
@@ -58,6 +55,20 @@ func TestRequestFindingsOutcomes(t *testing.T) {
 			if !strings.Contains(got[i], w) {
 				t.Errorf("%s: finding %q lacks %q", c.name, got[i], w)
 			}
+		}
+	}
+}
+
+func TestRequestNamingAFileNotInTheCheckoutIsNotRefused(t *testing.T) {
+	root := t.TempDir()
+	for name, request := range map[string]string{
+		"fixture file the test creates": "Add a test that writes `a.txt` into a temporary checkout and reads it back.\n",
+		"file the change creates":       "Create `pkg/new/created.go` and `docs/new.md`, then update `./missing.go`.\n",
+		"outcome code":                  "The run ends with `candidate/executor_round_limit`.\n",
+		"bare name nowhere":             "Change `nothere.go`.\n",
+	} {
+		if got := requestFindings(root, request); len(got) != 0 {
+			t.Errorf("%s: refused: %q", name, got)
 		}
 	}
 }

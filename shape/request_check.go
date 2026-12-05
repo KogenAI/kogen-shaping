@@ -2,7 +2,6 @@ package shape
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -20,22 +19,23 @@ import (
 
 // The request check is the model-free first step of a new `kogen intent shape`: it reads the
 // request text and the checkout, and spends no provider request, shaper round or Kogen check.
-// It has seven findings, each with one treatment:
+// It has six findings, each with one treatment:
 //
 //   - the request names a protected file as something to edit: the demand is removed, a line says
 //     the change must not touch the file, and the repaired text replaces the request;
 //   - two scenarios have the same observable outcome, a scenario has no observable outcome, text
 //     after a blank line was read as part of a scenario, a scenario name is longer than
-//     requestNameLimit characters, a referenced path does not exist in the checkout, or a
-//     `Depends-on:` line names an Intent no commit of HEAD carries as `Kogen-Intent:`: the
-//     request is refused, naming the request line of each scenario.
+//     requestNameLimit characters, or a `Depends-on:` line names an Intent no commit of
+//     HEAD carries as `Kogen-Intent:`: the request is refused, naming the request line of each
+//     scenario.
 //
 // Scenarios are the numbered items under an `## Acceptance` heading, each stating its observable
 // outcome after `Outcome:`; the text before `Outcome:` is the scenario's name, which
 // acceptance.feature must declare exactly (explicitBoundaryProblems). Referenced paths are
 // backticked tokens with a `/` or a file extension, except a qualified identifier such as
-// `executor.Input`; a bare file name such as `session.go` exists when a file of that name is
-// anywhere in the checkout.
+// `executor.Input`; they are used only to find protected files. Whether a referenced path
+// exists is not checked: the change may create it, a test may create it in a fixture, or the
+// token may not be a path; Shape's model gates see a wrong path.
 
 var (
 	requestHeadingRe  = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$`)
@@ -158,30 +158,6 @@ func requestPaths(request string) []string {
 	return out
 }
 
-func requestPathExists(root, token string) bool {
-	clean := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(token, "./")))
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return false
-	}
-	if _, err := os.Lstat(filepath.Join(root, clean)); err == nil || strings.Contains(token, "/") {
-		return err == nil
-	}
-	// A bare file name names a file of that name anywhere in the checkout.
-	found := false
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil || path == root:
-		case d.IsDir() && d.Name() == ".git":
-			return filepath.SkipDir
-		case d.Name() == token:
-			found = true
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return found
-}
-
 // editDemandRe matches a sentence that demands an edit of the path: an edit verb with the path as
 // its object, or the path followed by what must be done to it.
 func editDemandRe(path string) *regexp.Regexp {
@@ -277,11 +253,6 @@ func requestFindings(root, request string) []string {
 			continue
 		}
 		first[key] = sc
-	}
-	for _, token := range requestPaths(request) {
-		if !requestPathExists(root, token) {
-			lines = append(lines, fmt.Sprintf("`%s` does not exist in the checkout: name a path that exists, or say what to create and where", token))
-		}
 	}
 	for _, slug := range unlandedPrerequisites(root, request) {
 		lines = append(lines, fmt.Sprintf("`Depends-on: %s` names a prerequisite that is not in this checkout's history (no commit carries `Kogen-Intent: %s`): land it first, or remove the line", slug, slug))
