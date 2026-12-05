@@ -54,7 +54,9 @@ func keptStepStates(ready *verify.Ready, kept map[string][]int) map[string]keptS
 // keptBaselineRefusals are the refusals of kept steps that are red, or never run because an
 // earlier step failed, in both unchanged-tree observations. They state a claim about current
 // behaviour that the run itself disproves or leaves unobserved, so no reviewer verdict clears them.
-func keptBaselineRefusals(first, second map[string]keptStepState, props []propertyReport) []string {
+// A kept property that a configured check witnesses in controls.json (checkWitnessed holds its
+// normalized name) needs no kept step, so its steps are not refused.
+func keptBaselineRefusals(first, second map[string]keptStepState, props []propertyReport, checkWitnessed map[string]bool) []string {
 	var out []string
 	// Blocked steps share one refusal line per property, scenario and failure text.
 	type blockedGroup struct {
@@ -68,12 +70,19 @@ func keptBaselineRefusals(first, second map[string]keptStepState, props []proper
 		if !ok || a.red != b.red {
 			continue
 		}
-		name := ""
+		name, witnessed := "", false
 		for _, p := range props {
 			if p.kind == "kept" && slices.Contains(p.keptSteps, a.line) {
-				name = normalizeWhitespace(p.property)
+				if checkWitnessed[normalizeWhitespace(p.property)] {
+					witnessed = true
+					continue
+				}
+				name, witnessed = normalizeWhitespace(p.property), false
 				break
 			}
+		}
+		if witnessed {
+			continue
 		}
 		if a.red {
 			out = append(out, fmt.Sprintf("- %s (kept) | scenario %q line %d asserts unchanged behaviour but is red on the unchanged tree in both observations: %s. Fix the expected value to what the unchanged code returns, or mark the behaviour as changed in the Intent. Resubmitting unchanged is refused again.", name, a.scenario, a.line, b.detail))

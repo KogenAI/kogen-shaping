@@ -90,7 +90,7 @@ func keptTestReady(status, detail string, unexercised ...int) *verify.Ready {
 func keptTestRefusals(r *verify.Ready, kind string, lines ...int) []string {
 	props := []propertyReport{{property: "P", kind: kind, keptSteps: lines}}
 	st := keptStepStates(r, map[string][]int{"S": lines})
-	return keptBaselineRefusals(st, st, props)
+	return keptBaselineRefusals(st, st, props, nil)
 }
 
 func TestKeptBaselineRefusalCases(t *testing.T) {
@@ -115,7 +115,7 @@ func TestKeptBaselineRefusalCases(t *testing.T) {
 	}
 	// Red in one observation only (flaky) is not persistent.
 	a := keptStepStates(red, map[string][]int{"S": {4}})
-	if got := keptBaselineRefusals(a, keptStepStates(keptTestReady("passed", ""), map[string][]int{"S": {4}}), nil); len(got) != 0 {
+	if got := keptBaselineRefusals(a, keptStepStates(keptTestReady("passed", ""), map[string][]int{"S": {4}}), nil, nil); len(got) != 0 {
 		t.Fatalf("transient red refused: %v", got)
 	}
 }
@@ -138,7 +138,7 @@ func TestKeptBaselineBlockedStepsShareOneRefusal(t *testing.T) {
 	props := []propertyReport{{property: "P", kind: "kept", keptSteps: []int{6, 5, 4, 3}}}
 	a := keptStepStates(&verify.Ready{Scenarios: []verify.ScenarioResult{ready("S", []int{3, 4, 5, 6}, 4, 5, 6)}}, kept)
 	b := keptStepStates(&verify.Ready{Scenarios: []verify.ScenarioResult{ready("S", []int{3, 4, 5}, 4, 5)}}, kept)
-	got := keptBaselineRefusals(a, b, props)
+	got := keptBaselineRefusals(a, b, props, nil)
 	if len(got) != 2 {
 		t.Fatalf("want 2 refusals: %v", got)
 	}
@@ -157,7 +157,7 @@ func TestKeptBaselineBlockedStepsShareOneRefusal(t *testing.T) {
 		{property: "Gamma", kind: "kept", keptSteps: []int{13, 14}},
 	}
 	obs := keptStepStates(&verify.Ready{Scenarios: []verify.ScenarioResult{ready("S", []int{2, 3, 4, 5, 6}, 3, 4, 5, 6), ready("T", []int{12, 13, 14}, 13, 14)}}, kept)
-	got = keptBaselineRefusals(obs, obs, props)
+	got = keptBaselineRefusals(obs, obs, props, nil)
 	if len(got) != 3 {
 		t.Fatalf("want 3 refusals: %v", got)
 	}

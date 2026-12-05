@@ -834,7 +834,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		}
 		sh.ready = repeat
 		second := keptAssertionFailures(repeat, kept)
-		baselineRefusals = keptBaselineRefusals(firstSteps, keptStepStates(repeat, keptLines), props)
+		baselineRefusals = keptBaselineRefusals(firstSteps, keptStepStates(repeat, keptLines), props, sh.controlsCheckWitnessed())
 		var lines []string
 		namedByLine := map[string]keptScenario{}
 		for scenario := range first {

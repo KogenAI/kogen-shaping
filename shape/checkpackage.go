@@ -364,7 +364,7 @@ func (sh *shaping) lintControls(out *packageLint, merged map[string]string, inte
 	if err != nil {
 		return
 	}
-	rules := controlsRules{protect: sh.cfg.Protect}
+	rules := controlsRules{protect: sh.cfg.Protect, checks: controlsCheckNames(sh.cfg)}
 	if intent != nil {
 		rules.acceptance = intent.Acceptance
 	}

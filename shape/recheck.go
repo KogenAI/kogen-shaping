@@ -140,7 +140,7 @@ func Recheck(ctx context.Context, in RecheckInput) (RecheckReport, error) {
 	if !cfg.AcceptanceConfigured() {
 		return RecheckReport{}, errors.New("recheck: commands.acceptance is not configured in .kogen/project.yaml of " + in.Pinned)
 	}
-	rules := controlsRules{acceptance: intent.Acceptance, protect: cfg.Protect}
+	rules := controlsRules{acceptance: intent.Acceptance, protect: cfg.Protect, checks: controlsCheckNames(cfg)}
 	if cfg.Acceptance != nil {
 		rules.steps = cfg.Acceptance.StepsDir
 	}

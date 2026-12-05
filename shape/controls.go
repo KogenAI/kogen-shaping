@@ -45,6 +45,9 @@ const (
 	controlsTimeCap = 300 * time.Second
 	// controlsTimePerRun is the time cap each planned run adds.
 	controlsTimePerRun = 60 * time.Second
+	// controlsTimePerCheckRun is the time cap each configured-check run adds on top: a project's
+	// own test check (a whole suite) runs for minutes, far past controlsTimePerRun.
+	controlsTimePerCheckRun = 900 * time.Second
 )
 
 // controlsOverlay is the "files" of one implementation: whole contents, and for large files
@@ -56,7 +59,10 @@ type controlsOverlay struct {
 // controlsImpl is one wrong implementation of controls.json.
 type controlsImpl struct {
 	name, scenario, step string
-	overlay              controlsOverlay
+	// check and property replace scenario and step for a kept property that a configured check
+	// witnesses: the check must fail with this implementation in place.
+	check, property string
+	overlay         controlsOverlay
 }
 
 // controlsFile is a valid controls.json.
@@ -71,6 +77,7 @@ type controlsRules struct {
 	steps      string   // the configured steps directory; empty when unset
 	acceptance []string // the files listed under the Intent's Acceptance
 	protect    []string // the configured protect patterns
+	checks     []string // the names of the configured checks
 }
 
 var controlsCucumberConfigs = []string{"cucumber.js", "cucumber.cjs", "cucumber.mjs", "cucumber.json", "cucumber.yaml", "cucumber.yml"}
@@ -208,7 +215,11 @@ func controlsResolve(scenarios []project.Scenario, field string) (string, []int)
 
 // controlsWitness are the indices of the scenarios a wrong implementation runs against: the
 // scenarios its scenario field names that contain its step, every example of an outline that has it.
+// A wrong implementation that a configured check witnesses runs against none.
 func controlsWitness(scenarios []project.Scenario, w controlsImpl, feature []string) []int {
+	if w.check != "" {
+		return nil
+	}
 	var out []int
 	for _, k := range controlsScenarios(scenarios, w.scenario) {
 		if len(controlsStepLines(scenarios[k], w.step, feature)) > 0 {
@@ -249,6 +260,38 @@ func controlsDeferral(top map[string]any) (reason string, problems []string, isD
 	return reason, nil, true
 }
 
+// controlsCheckShape is the problem line of wrong implementation n, which gives "check": empty when
+// it has exactly the fields of one that a configured check witnesses.
+func controlsCheckShape(m map[string]any, n int) string {
+	_, hasScenario := m["scenario"]
+	property, _ := m["property"].(string)
+	_, isName := m["name"].(string)
+	_, isCheck := m["check"].(string)
+	switch {
+	case hasScenario:
+		return fmt.Sprintf(`- controls.json: wrong implementation %d gives both "check" and "scenario"; give either "scenario" and "step", or, for a kept property, "check" and "property"`, n)
+	case strings.TrimSpace(property) == "":
+		return fmt.Sprintf(`- controls.json: wrong implementation %d gives "check" without "property"; name in "property" the kept property the configured check witnesses, as the contract review names it`, n)
+	case !exactKeys(m, "name", "check", "property", "files") || !isName || !isCheck:
+		return fmt.Sprintf(`- controls.json: wrong implementation %d must be an object with exactly the fields "name", "check", "property" and "files"`, n)
+	}
+	return ""
+}
+
+// controlsUnknownCheckLine is the problem line of a wrong implementation whose "check" names no
+// configured check; it names the configured checks.
+func controlsUnknownCheckLine(label, check string, checks []string) string {
+	available := ".kogen/project.yaml configures no checks"
+	if len(checks) > 0 {
+		quoted := make([]string, len(checks))
+		for i, c := range checks {
+			quoted[i] = fmt.Sprintf("\"%s\"", normalizeWhitespace(c))
+		}
+		available = "the configured checks of .kogen/project.yaml are " + strings.Join(quoted, ", ")
+	}
+	return fmt.Sprintf("- controls.json: %s: check \"%s\" is not a configured check; %s", label, check, available)
+}
+
 // parseControls reads controls.json; the problem lines are empty when it is valid.
 func parseControls(raw []byte, scenarios []project.Scenario, feature []string, rules controlsRules) (*controlsFile, []string) {
 	var doc any
@@ -283,14 +326,22 @@ func parseControls(raw []byte, scenarios []project.Scenario, feature []string, r
 	type entry struct {
 		m                    map[string]any
 		name, scenario, step string
-		ok                   bool
+		check, property      string
+		isCheck, ok          bool
+		problem              string // why an entry that gives "check" is not valid
 	}
 	entries := make([]entry, len(wrongList))
 	names := map[string]int{}
 	for i, raw := range wrongList {
 		e := entry{}
 		e.m, _ = raw.(map[string]any)
-		if e.m != nil && exactKeys(e.m, "name", "scenario", "step", "files") {
+		if _, has := e.m["check"]; has {
+			e.isCheck = true
+			if e.problem = controlsCheckShape(e.m, i+1); e.problem == "" {
+				e.name, e.check, e.property = e.m["name"].(string), e.m["check"].(string), e.m["property"].(string)
+				e.ok = true
+			}
+		} else if e.m != nil && exactKeys(e.m, "name", "scenario", "step", "files") {
 			var n, s, st bool
 			e.name, n = e.m["name"].(string)
 			e.scenario, s = e.m["scenario"].(string)
@@ -304,6 +355,10 @@ func parseControls(raw []byte, scenarios []project.Scenario, feature []string, r
 	}
 	for i, e := range entries {
 		if !e.ok {
+			if e.problem != "" {
+				problems = append(problems, e.problem)
+				continue
+			}
 			problems = append(problems, fmt.Sprintf(`- controls.json: wrong implementation %d must be an object with exactly the fields "name", "scenario", "step" and "files"`, i+1))
 			continue
 		}
@@ -317,6 +372,14 @@ func parseControls(raw []byte, scenarios []project.Scenario, feature []string, r
 		}
 		overlay, ps := rules.checkFiles(label, e.m["files"])
 		problems = append(problems, ps...)
+		if e.isCheck {
+			check := normalizeWhitespace(e.check)
+			if !slices.ContainsFunc(rules.checks, func(c string) bool { return normalizeWhitespace(c) == check }) {
+				problems = append(problems, controlsUnknownCheckLine(label, check, rules.checks))
+			}
+			cf.wrong = append(cf.wrong, controlsImpl{name: name, check: check, property: normalizeWhitespace(e.property), overlay: overlay})
+			continue
+		}
 		scenario := normalizeWhitespace(e.scenario)
 		plain, idx := controlsResolve(scenarios, scenario)
 		if len(idx) == 0 {
@@ -527,6 +590,12 @@ type controlsRunResult struct {
 	accept       string
 	acceptStatus int
 	acceptOutput string
+	// check is the configured check command a check run ran instead of the acceptance, with its
+	// exit code and its output; checkRan is false when it did not run.
+	check       string
+	checkRan    bool
+	checkStatus int
+	checkOutput string
 }
 
 func controlsEnvPath(p string) string {
@@ -821,6 +890,9 @@ type controlsExec struct {
 	// acceptBound, when positive, is the longest the acceptance command may run, whatever time
 	// the deadline leaves; with a zero deadline it is the only limit on that command.
 	acceptBound time.Duration
+	// check, when set, is the configured check command a run executes after setup instead of the
+	// acceptance, within acceptBound as the acceptance is.
+	check string
 }
 
 // controlsRun runs the candidate's acceptance once in a fresh copy of the candidate tree with
@@ -828,13 +900,26 @@ type controlsExec struct {
 // executes only the scenarios of expected when narrow is set, else the whole feature, and must
 // report each of expected exactly once.
 func (sh *shaping) controlsRun(ctx context.Context, expected []project.Scenario, narrow bool, deadline time.Time, overlays ...controlsOverlay) (controlsRunResult, error) {
+	return sh.controlsRunner().run(ctx, expected, narrow, deadline, overlays...)
+}
+
+// controlsRunCheck runs the configured check command once, after setup, in a fresh copy of the
+// candidate tree with the files of each overlay written over it, in order, before the time cap
+// deadline.
+func (sh *shaping) controlsRunCheck(ctx context.Context, command string, deadline time.Time, overlays ...controlsOverlay) (controlsRunResult, error) {
+	x := sh.controlsRunner()
+	x.check = command
+	return x.run(ctx, nil, false, deadline, overlays...)
+}
+
+// controlsRunner runs the commands of the project in copies of the candidate tree.
+func (sh *shaping) controlsRunner() controlsExec {
 	tools := map[string]string{"KOGEN_NODE": sh.rd.Tools.Node, "KOGEN_QUINT": sh.rd.Tools.Quint, "KOGEN_CUCUMBER": sh.rd.Tools.Cucumber}
-	x := controlsExec{s: sh.s, cfg: sh.cfg, slug: sh.slug, clock: sh.ev.clock, tools: tools, seedFrom: sh.root,
+	return controlsExec{s: sh.s, cfg: sh.cfg, slug: sh.slug, clock: sh.ev.clock, tools: tools, seedFrom: sh.root,
 		materialize: func(tree string) error {
 			_, err := sh.repo.Materialize(sh.ready.CandidateTree, tree)
 			return err
 		}}
-	return x.run(ctx, expected, narrow, deadline, overlays...)
 }
 
 func (x controlsExec) run(ctx context.Context, expected []project.Scenario, narrow bool, deadline time.Time, overlays ...controlsOverlay) (controlsRunResult, error) {
@@ -916,6 +1001,14 @@ func (x controlsExec) run(ctx context.Context, expected []project.Scenario, narr
 		if status != 0 {
 			return res, &controlsSetupError{command: cmd, status: status, output: lastOutput}
 		}
+	}
+	if x.check != "" {
+		status, ran, err := command(x.check, nil, x.acceptBound)
+		if err != nil || !ran {
+			return res, err
+		}
+		res.check, res.checkRan, res.checkStatus, res.checkOutput = x.check, true, status, lastOutput
+		return res, nil
 	}
 	if x.cfg.Acceptance == nil || x.cfg.Acceptance.Run == "" {
 		return res, nil
@@ -1030,14 +1123,18 @@ func controlsPropertyLine(p propertyReport, reason string) string {
 }
 
 // controlsUnnamedReason is the reason for a property that no wrong implementation names a
-// scenario of: the plain reason and one sentence saying what to add.
+// scenario of (or, for a kept property, a configured check that witnesses it): the plain reason
+// and one sentence saying what to add.
 func controlsUnnamedReason(kind string) string {
-	const reason = "no wrong implementation in controls.json names a scenario of it. "
 	if kind == "kept" {
-		return reason + "Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it."
+		return "no wrong implementation in controls.json names a scenario of it or a configured check that witnesses it. " +
+			"Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it, or a configured check that fails with it in place."
 	}
-	return reason + "Add a wrong implementation to controls.json that gets this property wrong and names a scenario of it and the step line that must reject it."
+	return "no wrong implementation in controls.json names a scenario of it. Add a wrong implementation to controls.json that gets this property wrong and names a scenario of it and the step line that must reject it."
 }
+
+// controlsKeptCheckFix is how a fix line offers a kept property the witness of a configured check.
+const controlsKeptCheckFix = `; or, when a configured check of .kogen/project.yaml already protects this behaviour, give the wrong implementation "check" (that check's name; it must fail with the wrong implementation and pass with the correct one) and "property" (this property's name) instead of "scenario" and "step"`
 
 // controlsUnnamedFix is the fix line that follows the problem line of a property no wrong
 // implementation names a scenario of: it quotes the scenarios the review declared for the
@@ -1052,7 +1149,11 @@ func controlsUnnamedFix(p controlsProp, scenarios []project.Scenario) string {
 		}
 	}
 	if len(quoted) == 0 {
-		return fmt.Sprintf("- fix for property %s: add a scenario for it to acceptance.feature, then add a wrong implementation to controls.json whose scenario is that scenario and %s", name, step)
+		fix := fmt.Sprintf("- fix for property %s: add a scenario for it to acceptance.feature, then add a wrong implementation to controls.json whose scenario is that scenario and %s", name, step)
+		if p.report.kind == "kept" {
+			fix += controlsKeptCheckFix
+		}
+		return fix
 	}
 	which := quoted[0]
 	switch {
@@ -1063,7 +1164,7 @@ func controlsUnnamedFix(p controlsProp, scenarios []project.Scenario) string {
 	}
 	fix := fmt.Sprintf("- fix for property %s: add a wrong implementation to controls.json whose scenario is %s and %s", name, which, step)
 	if p.report.kind == "kept" {
-		fix += "; the wrong implementation must break the kept behaviour"
+		fix += "; the wrong implementation must break the kept behaviour" + controlsKeptCheckFix
 	}
 	return fix
 }
@@ -1092,6 +1193,17 @@ func controlsJudgeAll(props []controlsProp, cf *controlsFile, scenarios []projec
 		satisfied := false
 		var reasons []string
 		for wi, w := range cf.wrong {
+			if w.check != "" {
+				if p.report.kind != "kept" || w.property != normalizeWhitespace(p.report.property) {
+					continue
+				}
+				if why := controlsCheckJudge(w, runs[wi+1]); why != "" {
+					reasons = append(reasons, why)
+					continue
+				}
+				satisfied = true
+				break
+			}
 			var instances []int
 			for _, k := range controlsWitness(scenarios, w, feature) {
 				if inP[k] {
@@ -1135,6 +1247,86 @@ func controlsJudgeAll(props []controlsProp, cf *controlsFile, scenarios []projec
 		}
 		if unnamed {
 			lines = append(lines, controlsUnnamedFix(p, scenarios))
+		}
+	}
+	return lines
+}
+
+// controlsCheckJudge is why the run of a wrong implementation that a configured check witnesses is
+// not evidence for its property; empty when the check ran and failed with it in place.
+func controlsCheckJudge(w controlsImpl, run controlsRunResult) string {
+	switch {
+	case !run.checkRan:
+		return fmt.Sprintf("wrong implementation \"%s\": configured check \"%s\" did not run", w.name, w.check)
+	case run.checkStatus == 0:
+		return fmt.Sprintf("wrong implementation \"%s\" passes configured check \"%s\"", w.name, w.check)
+	}
+	return ""
+}
+
+// controlsOutputLine is the first line of output that is not blank, normalized.
+func controlsOutputLine(output string) string {
+	for _, l := range strings.Split(output, "\n") {
+		if l = normalizeWhitespace(l); l != "" {
+			return l
+		}
+	}
+	return ""
+}
+
+// controlsCheckEntryLines are the problem lines of the wrong implementations that a configured
+// check witnesses and that name no kept property of the review: only a kept property, named as the
+// review names it, may be witnessed by a configured check.
+func controlsCheckEntryLines(cf *controlsFile, review []propertyReport) []string {
+	var kept []string
+	for _, p := range review {
+		if q := fmt.Sprintf("\"%s\"", normalizeWhitespace(p.property)); p.kind == "kept" && !slices.Contains(kept, q) {
+			kept = append(kept, q)
+		}
+	}
+	known := "the review names no kept property"
+	if len(kept) > 0 {
+		known = "the kept properties of the review are " + strings.Join(kept, ", ")
+	}
+	var lines []string
+	for _, w := range cf.wrong {
+		if w.check == "" {
+			continue
+		}
+		named := func(kind string) func(p propertyReport) bool {
+			return func(p propertyReport) bool {
+				return normalizeWhitespace(p.property) == w.property && (kind == "" || p.kind == kind)
+			}
+		}
+		if slices.ContainsFunc(review, named("kept")) {
+			continue
+		}
+		if i := slices.IndexFunc(review, named("")); i >= 0 {
+			lines = append(lines, controlsPropertyLine(review[i], fmt.Sprintf("wrong implementation \"%s\" names configured check \"%s\" as its witness, but a configured check may witness only a kept property; name a scenario of this property and the step line that must reject the wrong implementation instead", w.name, w.check)))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- controls.json: wrong implementation \"%s\": property \"%s\" is not a property of the contract review; name the kept property the configured check witnesses exactly as the review names it (%s)", w.name, w.property, known))
+	}
+	return lines
+}
+
+// controlsCheckUnreachable are the problem lines of the kept properties that a wrong implementation
+// witnesses with the configured check named check, which failed with the correct implementation
+// alone in place.
+func controlsCheckUnreachable(review []propertyReport, cf *controlsFile, check string, correct controlsRunResult) []string {
+	detail := controlsOutputLine(correct.checkOutput)
+	if detail == "" {
+		detail = fmt.Sprintf("exit code %d without output", correct.checkStatus)
+	}
+	reason := fmt.Sprintf("no pass is reachable: with the correct implementation in place, configured check \"%s\" fails: %s", check, detail)
+	var lines, done []string
+	for _, w := range cf.wrong {
+		if w.check != check || slices.Contains(done, w.property) {
+			continue
+		}
+		done = append(done, w.property)
+		if i := slices.IndexFunc(review, func(p propertyReport) bool { return p.kind == "kept" && normalizeWhitespace(p.property) == w.property }); i >= 0 {
+			lines = append(lines, controlsPropertyLine(review[i], reason))
 		}
 	}
 	return lines
@@ -1310,6 +1502,9 @@ type controlsEvidence struct {
 	FailedStep string `json:"failed_step"`
 	Assertion  string `json:"assertion"`
 	Location   string `json:"location"`
+	// Check and Property are set for a wrong implementation that a configured check witnesses.
+	Check    string `json:"check,omitempty"`
+	Property string `json:"property,omitempty"`
 }
 
 // controlsEvidenceOf is the evidence of a wrong implementation from its witness run: the first
@@ -1317,6 +1512,13 @@ type controlsEvidence struct {
 // scenario; the failure fields are empty when no step failed.
 func controlsEvidenceOf(w controlsImpl, scenarios []project.Scenario, feature []string, run controlsRunResult, stepFiles []string) controlsEvidence {
 	ev := controlsEvidence{Name: w.name, Scenario: w.scenario, Step: w.step}
+	if w.check != "" {
+		ev.Check, ev.Property = w.check, w.property
+		if run.checkRan && run.checkStatus != 0 {
+			ev.Assertion = controlsOutputLine(run.checkOutput)
+		}
+		return ev
+	}
 	witness := controlsWitness(scenarios, w, feature)
 	var chosen *controlsCase
 	for i, k := range witness {
@@ -1346,6 +1548,25 @@ type controlsPlan struct {
 	reference []string
 }
 
+// controlsCheckRuns counts the runs of configured checks: each named check once with the
+// correct implementation alone, and each wrong implementation that a check witnesses.
+func controlsCheckRuns(cf *controlsFile) int {
+	n := len(controlsWitnessChecks(cf))
+	for _, w := range cf.wrong {
+		if w.check != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// controlsCandidateCap is the time cap of a candidate: controlsCapFor of its planned runs, plus
+// controlsTimePerCheckRun for each configured-check run.
+func controlsCandidateCap(base time.Duration, cf *controlsFile) time.Duration {
+	n := 1 + len(cf.wrong) + len(controlsWitnessChecks(cf))
+	return controlsCapFor(base, n) + time.Duration(controlsCheckRuns(cf))*controlsTimePerCheckRun
+}
+
 // controlsCapFor is the time cap of a candidate of n planned runs: the larger of the base and
 // the time per planned run.
 func controlsCapFor(base time.Duration, n int) time.Duration {
@@ -1369,6 +1590,14 @@ func controlsFinishedRejected(props []controlsProp, cf *controlsFile, scenarios 
 			inP[k] = true
 		}
 		for wi, w := range cf.wrong {
+			if w.check != "" {
+				if wi+1 < len(runs) && runs[wi+1].checkRan && p.report.kind == "kept" && w.property == normalizeWhitespace(p.report.property) {
+					if why := controlsCheckJudge(w, runs[wi+1]); why != "" {
+						lines = append(lines, controlsPropertyLine(p.report, why))
+					}
+				}
+				continue
+			}
 			if wi+1 >= len(runs) || !runs[wi+1].complete {
 				continue
 			}
@@ -1407,12 +1636,68 @@ func (sh *shaping) controlsFile(intent *project.Intent, scenarios []project.Scen
 	if err != nil {
 		return nil, nil, err
 	}
-	rules := controlsRules{acceptance: intent.Acceptance, protect: sh.cfg.Protect}
+	rules := controlsRules{acceptance: intent.Acceptance, protect: sh.cfg.Protect, checks: controlsCheckNames(sh.cfg)}
 	if sh.cfg.Acceptance != nil {
 		rules.steps = sh.cfg.Acceptance.StepsDir
 	}
 	cf, problems := parseControls(raw, scenarios, feature, rules)
 	return cf, problems, nil
+}
+
+// controlsCheckNames are the names of the configured checks of cfg.
+func controlsCheckNames(cfg *project.Config) []string {
+	var out []string
+	for _, c := range cfg.Checks {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+// controlsCheckCommand is the command of the configured check of cfg that name names.
+func controlsCheckCommand(cfg *project.Config, name string) string {
+	for _, c := range cfg.Checks {
+		if normalizeWhitespace(c.Name) == name {
+			return c.Run
+		}
+	}
+	return ""
+}
+
+// controlsWitnessChecks are the configured checks the wrong implementations of cf name, each once,
+// in order.
+func controlsWitnessChecks(cf *controlsFile) []string {
+	var out []string
+	for _, w := range cf.wrong {
+		if w.check != "" && !slices.Contains(out, w.check) {
+			out = append(out, w.check)
+		}
+	}
+	return out
+}
+
+// controlsCheckWitnessed are the normalized names of the properties that a wrong implementation of
+// the candidate's controls.json witnesses with a configured check, read leniently: whether that
+// witness holds is for the wrong-implementation check to decide.
+func (sh *shaping) controlsCheckWitnessed() map[string]bool {
+	out := map[string]bool{}
+	raw, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), "controls.json"))
+	if err != nil {
+		return out
+	}
+	var top struct {
+		Wrong []map[string]any `json:"wrong"`
+	}
+	if json.Unmarshal(raw, &top) != nil {
+		return out
+	}
+	for _, m := range top.Wrong {
+		check, _ := m["check"].(string)
+		property, _ := m["property"].(string)
+		if _, scenario := m["scenario"]; !scenario && strings.TrimSpace(check) != "" && strings.TrimSpace(property) != "" {
+			out[normalizeWhitespace(property)] = true
+		}
+	}
+	return out
 }
 
 // withControlsProblems adds to the refusal of a contract review with confirmed findings the
@@ -1448,7 +1733,11 @@ func (sh *shaping) withControlsProblems(confirmed contractConfirmed) (contractCo
 
 // controlsRunCap returns the existing refusal when the executable set exceeds the cap.
 func controlsRunCap(cf *controlsFile) []string {
-	n := 1 + len(cf.wrong)
+	checks := len(controlsWitnessChecks(cf))
+	n := 1 + len(cf.wrong) + checks
+	if n > controlsMaxRuns && checks > 0 {
+		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation, %d configured check(s) with the correct implementation alone and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.", n, checks, len(cf.wrong), controlsMaxRuns, controlsMaxRuns-1-checks)}
+	}
 	if n > controlsMaxRuns {
 		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.", n, len(cf.wrong), controlsMaxRuns, controlsMaxRuns-1)}
 	}
@@ -1511,8 +1800,15 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	if lines := controlsRunCap(cf); len(lines) > 0 {
 		return lines, []controlsEvidence{}, plan, nil
 	}
-	n := 1 + len(cf.wrong)
-	timeCap := controlsCapFor(base, n)
+	if lines := controlsCheckEntryLines(cf, sh.reviewProps); len(lines) > 0 {
+		return lines, []controlsEvidence{}, plan, nil
+	}
+	// Each configured check a wrong implementation names also runs once with the correct
+	// implementation alone, right after the correct run, and must pass.
+	checkNames := controlsWitnessChecks(cf)
+	n := 1 + len(cf.wrong) + len(checkNames)
+	checkRuns := controlsCheckRuns(cf)
+	timeCap := controlsCandidateCap(base, cf)
 	seconds := int(timeCap / time.Second)
 	plan = controlsPlan{seconds: seconds, runs: n}
 	begin := sh.ev.clock()
@@ -1526,6 +1822,10 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	timeLine := func(completed int) []string {
 		line := fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; the cap is the larger of %d seconds and %d seconds per planned run) after %d of %d runs completed; the check stopped.",
 			seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), completed, n)
+		if checkRuns > 0 {
+			line = fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; the cap is the larger of %d seconds and %d seconds per planned run, plus %d seconds for each of %d configured-check runs) after %d of %d runs completed; the check stopped.",
+				seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), int(controlsTimePerCheckRun/time.Second), checkRuns, completed, n)
+		}
 		rejected := controlsFinishedRejected(props, cf, scenarios, feature, runs, stepFiles)
 		if paired {
 			// Wall time divided by completed runs is not an arm duration when they overlap.
@@ -1553,12 +1853,45 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		impl     string
 		expected []project.Scenario
 		overlays []controlsOverlay
-		result   controlsRunResult
-		err      error
+		// isCheck is set for a wrong implementation that the configured check command check witnesses.
+		isCheck bool
+		check   string
+		result  controlsRunResult
+		err     error
 	}
-	for i := 0; i < n; {
+	// extra counts the completed runs of the configured checks with the correct implementation.
+	extra, checksRan := 0, false
+	for i := 0; i < 1+len(cf.wrong); {
 		if deadline.Sub(sh.ev.clock()) <= 0 {
-			return timeLine(i), evidence, plan, nil
+			return timeLine(i + extra), evidence, plan, nil
+		}
+		if i == 1 && !checksRan {
+			checksRan = true
+			var unreachable []string
+			for ci, name := range checkNames {
+				if deadline.Sub(sh.ev.clock()) <= 0 {
+					return timeLine(i + extra), evidence, plan, nil
+				}
+				sh.progress(fmt.Sprintf("kogen: wrong-implementation check: run %d of %d (correct implementation, configured check \"%s\")", 2+ci, n, name))
+				*started++
+				result, err := sh.controlsRunCheck(ctx, controlsCheckCommand(sh.cfg, name), deadline, cf.correct)
+				if err != nil {
+					return nil, nil, plan, err
+				}
+				if result.cutOff {
+					return timeLine(i + extra), evidence, plan, nil
+				}
+				if result.patch != nil {
+					return []string{fmt.Sprintf("- controls.json: the correct implementation: %s: the patch does not apply to the candidate tree: %s%s", result.patch.path, result.patch.reason, result.patch.failed)}, evidence, plan, nil
+				}
+				extra++
+				if result.checkStatus != 0 {
+					unreachable = append(unreachable, controlsCheckUnreachable(sh.reviewProps, cf, name, result)...)
+				}
+			}
+			if len(unreachable) > 0 {
+				return unreachable, evidence, plan, nil
+			}
 		}
 		width := 1
 		if paired && i == 1 {
@@ -1568,21 +1901,32 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		for j := range width {
 			a, index := &arms[j], i+j
 			a.impl, a.overlays = "correct implementation", []controlsOverlay{cf.correct}
-			// Each wrong implementation runs just its witness over the correct overlay.
+			label, number := a.impl, 1
+			// Each wrong implementation runs just its witness over the correct overlay, or the
+			// configured check that witnesses it.
 			if index == 0 {
 				a.expected = scenarios
 			} else {
 				w := cf.wrong[index-1]
 				a.impl = fmt.Sprintf("wrong implementation \"%s\"", w.name)
+				label, number = a.impl, index+1+len(checkNames)
 				a.overlays = append(a.overlays, w.overlay)
+				if w.check != "" {
+					a.isCheck, a.check = true, controlsCheckCommand(sh.cfg, w.check)
+					label += fmt.Sprintf(", configured check \"%s\"", w.check)
+				}
 				for _, k := range controlsWitness(scenarios, w, feature) {
 					a.expected = append(a.expected, scenarios[k])
 				}
 			}
-			sh.progress(fmt.Sprintf("kogen: wrong-implementation check: run %d of %d (%s)", index+1, n, a.impl))
+			sh.progress(fmt.Sprintf("kogen: wrong-implementation check: run %d of %d (%s)", number, n, label))
 			*started++
 		}
 		run := func(a *arm) {
+			if a.isCheck {
+				a.result, a.err = sh.controlsRunCheck(ctx, a.check, deadline, a.overlays...)
+				return
+			}
 			a.result, a.err = sh.controlsRun(ctx, a.expected, i > 0, deadline, a.overlays...)
 		}
 		if width == 1 {
@@ -1596,7 +1940,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			}
 			wg.Wait()
 		}
-		completed := i
+		completed := i + extra
 		var missing, patchLines []string
 		cutOff := false
 		for j := range width {

@@ -473,10 +473,10 @@ func TestWrongImplementationRealRuns(t *testing.T) {
 			[]string{`- add keeps working (kept) | request: add | problem: no pass is reachable: with the correct implementation in place, scenario "Add keeps working" fails at "And is-even: the commit has a parent": `}, 1},
 		{"no wrong implementation", controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef, correct: correct},
 			[]string{
-				"- add keeps working (kept) | request: add | problem: no wrong implementation in controls.json names a scenario of it. Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it.",
-				`- fix for property add keeps working: add a wrong implementation to controls.json whose scenario is "Add keeps working" and whose step is the Then step that fails when the behaviour is broken; the wrong implementation must break the kept behaviour`,
-				"- sub keeps working (kept) | request: sub | problem: no wrong implementation in controls.json names a scenario of it. Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it.",
-				`- fix for property sub keeps working: add a wrong implementation to controls.json whose scenario is "Sub keeps working" and whose step is the Then step that fails when the behaviour is broken; the wrong implementation must break the kept behaviour`}, 1},
+				"- add keeps working (kept) | request: add | problem: no wrong implementation in controls.json names a scenario of it or a configured check that witnesses it. Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it, or a configured check that fails with it in place.",
+				`- fix for property add keeps working: add a wrong implementation to controls.json whose scenario is "Add keeps working" and whose step is the Then step that fails when the behaviour is broken; the wrong implementation must break the kept behaviour` + controlsKeptCheckFix,
+				"- sub keeps working (kept) | request: sub | problem: no wrong implementation in controls.json names a scenario of it or a configured check that witnesses it. Add a wrong implementation to controls.json that breaks this unchanged behaviour and names a scenario of it and the step line that must reject it, or a configured check that fails with it in place.",
+				`- fix for property sub keeps working: add a wrong implementation to controls.json whose scenario is "Sub keeps working" and whose step is the Then step that fails when the behaviour is broken; the wrong implementation must break the kept behaviour` + controlsKeptCheckFix}, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1277,11 +1277,12 @@ func TestControlsUnnamedFix(t *testing.T) {
 		want       string
 	}{
 		{"one", "new", []int{0}, `- fix for property p: add a wrong implementation to controls.json whose scenario is "A" and ` + step},
-		{"one kept", "kept", []int{1}, `- fix for property p: add a wrong implementation to controls.json whose scenario is "B" and ` + step + "; the wrong implementation must break the kept behaviour"},
+		{"one kept", "kept", []int{1}, `- fix for property p: add a wrong implementation to controls.json whose scenario is "B" and ` + step + "; the wrong implementation must break the kept behaviour" + controlsKeptCheckFix},
 		{"two", "new", []int{0, 1}, `- fix for property p: add a wrong implementation to controls.json whose scenario is one of "A" and "B" and ` + step},
 		{"three", "new", []int{0, 1, 2}, `- fix for property p: add a wrong implementation to controls.json whose scenario is one of "A", "B" and "C" and ` + step},
-		{"five", "kept", []int{0, 1, 2, 3, 4}, `- fix for property p: add a wrong implementation to controls.json whose scenario is one of "A", "B", "C" and 2 more and ` + step + "; the wrong implementation must break the kept behaviour"},
-		{"none", "kept", nil, "- fix for property p: add a scenario for it to acceptance.feature, then add a wrong implementation to controls.json whose scenario is that scenario and " + step},
+		{"five", "kept", []int{0, 1, 2, 3, 4}, `- fix for property p: add a wrong implementation to controls.json whose scenario is one of "A", "B", "C" and 2 more and ` + step + "; the wrong implementation must break the kept behaviour" + controlsKeptCheckFix},
+		{"none", "kept", nil, "- fix for property p: add a scenario for it to acceptance.feature, then add a wrong implementation to controls.json whose scenario is that scenario and " + step + controlsKeptCheckFix},
+		{"none new", "new", nil, "- fix for property p: add a scenario for it to acceptance.feature, then add a wrong implementation to controls.json whose scenario is that scenario and " + step},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
