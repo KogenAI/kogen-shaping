@@ -49,7 +49,7 @@ func TestExternalCheckProgress(t *testing.T) {
 				if calls > 1 {
 					status = "informal"
 				}
-				payload["items"] = []any{map[string]any{"literal": "ZeroDivisionError", "source": "request", "source_quote": "Raise exactly ZeroDivisionError for 0.", "status": status, "package_value": "", "why": "because"}}
+				payload["items"] = []any{map[string]any{"literal": "ZeroDivisionError", "source": "request", "source_quote": "Raise exactly `ZeroDivisionError` for 0.", "status": status, "package_value": "", "why": "because"}}
 			}
 			res, err := result(payload)(n, root)
 			if strings.Count(w.text(), finish) != calls-1 {
@@ -67,7 +67,7 @@ func TestExternalCheckProgress(t *testing.T) {
 	f.newSession()
 	f.S.Stderr = w
 	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug,
-		Request: "Add calc.is_even(n). Raise exactly ZeroDivisionError for 0.", Client: f.Client, External: x.external()})
+		Request: "Add calc.is_even(n). Raise exactly `ZeroDivisionError` for 0.", Client: f.Client, External: x.external()})
 	if err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, w.text())
 	}

@@ -31,7 +31,7 @@ func TestStaticChecksOverlapModelChecks(t *testing.T) {
 			f.git("add", "-A")
 			f.git("commit", "-qm", "sleeping check")
 			sh := f.shaping()
-			sh.request, sh.role, sh.started, sh.submissions = orderRequest, sh.cfg.Models["shape"], time.Now(), 1
+			sh.request, sh.role, sh.started, sh.submissions = orderCodeRequest, sh.cfg.Models["shape"], time.Now(), 1
 			sh.rd = &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: sh.cfg, Tools: fixtureTools(f.S), Evidence: sh.ev}
 			for _, file := range shpFiles()["files"].([]any) {
 				m := file.(map[string]any)

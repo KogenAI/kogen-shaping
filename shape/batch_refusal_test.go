@@ -38,7 +38,7 @@ func TestDecisionRecordRefusalIsReportedWithTheLaterGates(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := f.shape(orderRequest); err == nil {
+	if _, err := f.shape(orderCodeRequest); err == nil {
 		t.Fatal("a refused package was published")
 	}
 	rounds := refusalGates(f)
@@ -75,7 +75,7 @@ func TestCheapGateAndReadinessRefusalsAreReportedTogether(t *testing.T) {
 		return nil
 	}
 	f.setReport("UNDEFINED", 1)
-	if _, err := f.shape(orderRequest); err == nil {
+	if _, err := f.shape(orderCodeRequest); err == nil {
 		t.Fatal("a refused package was published")
 	}
 	rounds := refusalGates(f)
@@ -117,7 +117,7 @@ func TestFixingSomeGatesEachRoundIsNotStoppedEarly(t *testing.T) {
 	bad["decisions"] = []any{map[string]any{"decision": "A"}}
 	f := newShpFx(t, shpSubmit("c1", shpRevision(bad, 1)), shpSubmit("c2", shpRevision(bad, 2)), shpSubmit("c3", shpRevision(bad, 3)), shpSubmit("c4", shpFiles()), shpAck("ack"))
 	var decisions, literals atomic.Int32
-	decision, literal := orderDecisionRefusal(), orderLiteralRefusal()
+	decision, literal, informal := orderDecisionRefusal(), orderLiteralRefusal(), orderLiteralInformal()
 	f.Prov.route = func(req map[string]any) *shpStep {
 		switch {
 		case decisionRequest(req):
@@ -128,10 +128,11 @@ func TestFixingSomeGatesEachRoundIsNotStoppedEarly(t *testing.T) {
 			if literals.Add(1) <= 1 {
 				return &literal
 			}
+			return &informal
 		}
 		return nil
 	}
-	exit, err := f.shape(orderRequest)
+	exit, err := f.shape(orderCodeRequest)
 	if err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 	}

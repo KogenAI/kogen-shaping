@@ -459,7 +459,30 @@ func (sh *shaping) literalCheck(ctx context.Context) ([]string, error) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	event, lines := literalOutcome(items, literalSources(sh.request, sh.rounds), files, verify.NewRedactor(sh.s.Env, home))
-	publishModelCheck(ctx, func() { sh.ev.Record(event) })
+	red := verify.NewRedactor(sh.s.Env, home)
+	sources := literalSources(sh.request, sh.rounds)
+	event, noted := literalOutcome(items, sources, files, red)
+	// Only a literal the request itself writes as code refuses. A literal the model alone lists
+	// is compared and recorded but never refuses: judged on 3-5 Dec, the model's own items were
+	// wrong in 5 of the 6 Shapes they ended (a signature written as a declaration, a renamed
+	// helper, the repository name, a package prefix, names the request only forbids).
+	code := map[string]bool{}
+	for _, d := range requestLiterals(sh.request) {
+		code[d.literal] = true
+	}
+	var refusing []literalItem
+	for _, it := range items {
+		if code[it.literal] {
+			refusing = append(refusing, it)
+		}
+	}
+	_, lines := literalOutcome(refusing, sources, files, red)
+	event["refusing"] = max(len(lines)-1, 0)
+	publishModelCheck(ctx, func() {
+		sh.ev.Record(event)
+		if n := max(len(noted)-1, 0) - max(len(lines)-1, 0); n > 0 {
+			sh.progress(fmt.Sprintf("kogen: literal check noted %d literal(s) the model listed and the package does not carry exactly; recorded, not refused", n))
+		}
+	})
 	return lines, nil
 }

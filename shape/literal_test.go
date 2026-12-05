@@ -276,8 +276,8 @@ func TestExternalShapeLiteralCheck(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t)
 	f.useExternalShape()
-	const request = "Add calc.is_even(n). Raise exactly ZeroDivisionError for 0."
-	const quote = "Raise exactly ZeroDivisionError for 0."
+	const request = "Add calc.is_even(n). Raise exactly `ZeroDivisionError` for 0."
+	const quote = "Raise exactly `ZeroDivisionError` for 0."
 	item := func(status string) func(int, string) (executor.RoundResult, error) {
 		return result(map[string]any{"items": []any{map[string]any{"literal": "ZeroDivisionError", "source": "request", "source_quote": quote,
 			"package_value": "", "why": "because", "status": status}}})
@@ -300,7 +300,7 @@ func TestExternalShapeLiteralCheck(t *testing.T) {
 		feedback += in.Feedback
 	}
 	shpContains(t, "feedback", feedback, "Literal check: 1 required literal values are not carried exactly by the package;")
-	shpContains(t, "feedback line", feedback, `literal: ZeroDivisionError | source: request | source_quote: "`+quote+`" | status: missing | why: because`)
+	shpContains(t, "feedback line", feedback, `literal: ZeroDivisionError | source: request | source_quote: "ZeroDivisionError" | status: missing | why: the request writes this as code`)
 	events := shpNamed(f.events(), "literal_check")
 	if len(events) != 2 || events[0]["missing"] != float64(1) || events[1]["informal"] != float64(1) {
 		t.Fatalf("events %v", events)
@@ -354,4 +354,34 @@ func TestLiteralOutcomeSoftWrappedRequestLiteral(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestModelOnlyLiteralIsRecordedNotRefused: a literal the model lists but the request writes as
+// prose is compared and recorded, and the package is published without it.
+func TestModelOnlyLiteralIsRecordedNotRefused(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	const request = "Add calc.is_even(n). It never constructs an AssertionError."
+	const quote = "It never constructs an AssertionError."
+	item := result(map[string]any{"items": []any{map[string]any{"literal": "AssertionError", "source": "request", "source_quote": quote,
+		"package_value": "", "why": "because", "status": "required"}}})
+	ack := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature}}}
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(ack)},
+		literal: []func(int, string) (executor.RoundResult, error){item}}
+	f.shapeWith(x, request)
+	if len(x.literalStarts) != 1 {
+		t.Fatalf("%d literal sessions, want 1: the first package must not be refused", len(x.literalStarts))
+	}
+	for _, in := range x.inputs {
+		if strings.Contains(in.Feedback, "Literal check:") {
+			t.Fatalf("a model-only literal refused:\n%s", in.Feedback)
+		}
+	}
+	events := shpNamed(f.events(), "literal_check")
+	if len(events) != 1 || events[0]["missing"] != float64(1) || events[0]["refusing"] != float64(0) {
+		t.Fatalf("events %v", events)
+	}
+	shpContains(t, "progress", f.Stderr.String(), "kogen: literal check noted 1 literal(s) the model listed and the package does not carry exactly; recorded, not refused")
+	noNativeRequests(t, f)
 }

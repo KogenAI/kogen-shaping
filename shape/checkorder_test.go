@@ -12,6 +12,9 @@ import (
 
 const orderRequest = "Add calc.is_even(n). Non-integers raise TypeError. Use limit 4242."
 
+// orderCodeRequest writes the limit as code, so a package without it is refused by the literal check.
+const orderCodeRequest = "Add calc.is_even(n). Non-integers raise TypeError. Use limit `4242`."
+
 // orderDecisionRefusal makes the decision check refuse the intent's one decision.
 func orderDecisionRefusal() shpStep {
 	return shpAnswer(shpCall("decision-check", SubmitDecisionCheckTool, map[string]any{"items": []any{map[string]any{
@@ -20,9 +23,15 @@ func orderDecisionRefusal() shpStep {
 }
 
 // orderLiteralRefusal makes the literal check find a required literal the package lacks.
+// orderLiteralInformal is the literal check answer that settles the limit as informal.
+func orderLiteralInformal() shpStep {
+	return shpAnswer(shpCall("literal-check", SubmitLiteralCheckTool, map[string]any{"items": []any{map[string]any{
+		"literal": "4242", "source": "request", "source_quote": "Use limit `4242`.", "package_value": "", "why": "w", "status": "informal"}}}))
+}
+
 func orderLiteralRefusal() shpStep {
 	return shpAnswer(shpCall("literal-check", SubmitLiteralCheckTool, map[string]any{"items": []any{map[string]any{
-		"literal": "4242", "source": "request", "source_quote": "Use limit 4242.", "package_value": "", "why": "w", "status": "required"}}}))
+		"literal": "4242", "source": "request", "source_quote": "Use limit `4242`.", "package_value": "", "why": "w", "status": "required"}}}))
 }
 
 func orderIndex(names []string, name string) int { return slices.Index(names, name) }
@@ -54,7 +63,7 @@ func TestStaticRefusalDiscardsTheModelChecks(t *testing.T) {
 	}
 	f.git("add", "-A")
 	f.git("commit", "-qm", "static check")
-	_, err := f.shape(orderRequest)
+	_, err := f.shape(orderCodeRequest)
 	if err == nil {
 		t.Fatal("a statically refused package was published")
 	}
@@ -135,7 +144,7 @@ func TestDecisionAndLiteralRefusalsAreBothReported(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := f.shape(orderRequest)
+	_, err := f.shape(orderCodeRequest)
 	if err == nil {
 		t.Fatal("a refused package was published")
 	}
@@ -149,7 +158,7 @@ func TestDecisionAndLiteralRefusalsAreBothReported(t *testing.T) {
 		t.Fatalf("feedback lacks both checks, decision first:\n%s", fed)
 	}
 	if !strings.Contains(fed, "statement: - Non-integers raise TypeError. (source: request) | request_quotes: \"Non-integers raise TypeError.\" | verdict: contradicts | intent_value: TypeError | request_value: raise TypeError | difference: they differ | why: because") ||
-		!strings.Contains(fed, "literal: 4242 | source: request | source_quote: \"Use limit 4242.\" | status: missing | why: w") {
+		!strings.Contains(fed, "literal: 4242 | source: request | source_quote: \"4242\" | status: missing | why: the request writes this as code") {
 		t.Fatalf("feedback lacks today's problem lines:\n%s", fed)
 	}
 	events := f.events()
