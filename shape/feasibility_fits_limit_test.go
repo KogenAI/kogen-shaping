@@ -113,10 +113,13 @@ func TestShapeAcceptanceFitsLimit(t *testing.T) {
 	if !isolatedTmp(t) {
 		return
 	}
-	// The acceptance command never ends until the submission is refused and is stopped at a deadline
-	// of half a second, also in the repeat of the overlapped observation; the deadline is lifted and
-	// the command released before the corrected run, which is not meant to race it.
-	production, restore := verify.ContractShapeAcceptanceDeadline(500 * time.Millisecond)
+	// The acceptance command never ends until the submission is refused and is stopped at a short
+	// deadline, also in the repeat of the overlapped observation; the deadline is lifted and the
+	// command released before the corrected run, which is not meant to race it. The deadline runs
+	// from the start of the command, which under load can precede the start of the static and model
+	// checks by half a second: with less than that margin the first observation ends before any of
+	// them began, is not overlapped and is not repeated, and the scripted replies run out.
+	production, restore := verify.ContractShapeAcceptanceDeadline(2 * time.Second)
 	defer restore()
 	if production != 120*time.Second {
 		t.Fatalf("acceptance limit %v", production)
