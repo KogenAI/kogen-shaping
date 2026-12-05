@@ -1,0 +1,40 @@
+{
+  "short": {
+    "error": "",
+    "exit": 0,
+    "feedback": [
+      "",
+      "Time: 0 min elapsed, 14 min 59 s remaining of the 15-minute shaping budget.\n\ninvalid submission:\none.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\ntwo.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nthree.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nNo proposals from this submission were retained; earlier proposals are unchanged.\n\nCumulative proposal manifest: {\"originals\":[],\"proposed\":[]}",
+      "Time: 0 min elapsed, 14 min 59 s remaining of the 15-minute shaping budget.\n\ninvalid submission:\nfour.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nfive.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nsix.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nseven.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nNo proposals from this submission were retained; earlier proposals are unchanged.\n\nCumulative proposal manifest: {\"originals\":[],\"proposed\":[]}"
+    ],
+    "progress": "kogen: shaping (external round 1, 0 s)\nkogen: round 1 feedback: invalid submission:\n  one.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  two.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  three.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  No proposals from this submission were retained; earlier proposals are unchanged.\nkogen: shaping (external round 2, 0 s)\nkogen: round 2 feedback: invalid submission:\n  four.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  five.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  six.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  seven.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  No proposals from this submission were retained; earlier proposals are unchanged.\nkogen: shaping (external round 3, 0 s)\n",
+    "published": true,
+    "refused": [
+      "1:validation",
+      "2:validation"
+    ]
+  },
+  "long": {
+    "error": "",
+    "exit": 0,
+    "feedback": [
+      "",
+      "Time: 0 min elapsed, 14 min 59 s remaining of the 15-minute shaping budget.\n\ninvalid submission:\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nuéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nfifth.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nsixth.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nseventh.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nNo proposals from this submission were retained; earlier proposals are unchanged.\n\nCumulative proposal manifest: {\"originals\":[],\"proposed\":[]}"
+    ],
+    "progress": "kogen: shaping (external round 1, 0 s)\nkogen: round 1 feedback: invalid submission:\n  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\n  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps\n  uéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\n  fifth.js: shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/\nkogen: shaping (external round 2, 0 s)\n",
+    "published": true,
+    "refused": [
+      "1:validation"
+    ]
+  },
+  "ready": {
+    "error": "",
+    "exit": 0,
+    "feedback": [
+      ""
+    ],
+    "progress": "kogen: shaping (external round 1, 0 s)\n",
+    "published": true,
+    "refused": null
+  }
+}

@@ -284,6 +284,13 @@ func TestClaudeLineupShapeSubmission(t *testing.T) {
 		shpEq(t, "commands paragraph", strings.Count(task.Brief.Stable, shpCommandsParagraph), 1)
 		shpEq(t, "first feedback", x.inputs[0].Feedback, "")
 		shpContains(t, "feedback", x.inputs[1].Feedback, "Readiness observations\nChecked baseline: ")
+		progress := f.Stderr.String()
+		firstLine := strings.SplitN(noTimeLine(x.inputs[1].Feedback), "\n", 2)[0]
+		preview := strings.Index(progress, "kogen: round 1 feedback: "+firstLine[:100])
+		next := strings.Index(progress, "kogen: shaping (external round 2,")
+		if preview < 0 || next < 0 || preview >= next || !strings.Contains(progress[preview:next], "\n  Readiness observations\n") {
+			t.Fatalf("readiness feedback missing before the next round:\n%s", progress)
+		}
 		shpContains(t, "feedback", x.inputs[1].Feedback, "Scenario: Even numbers (acceptance.feature line 2)")
 		events := f.events()
 		sum := shpNamed(events, "executor_summary")

@@ -1528,8 +1528,8 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 
 // converseExternal is the external shaper's conversation: one fresh read-only session; each
 // final structured result is the existing `submit` payload, routed through the same submission
-// rules, and Kogen's actual feedback returns to the same session. Invalid submissions in
-// a row end it like the native shaper.
+// rules, and Kogen's actual feedback returns to the same session, previewed on stderr before
+// the next round is announced. Invalid submissions in a row end it like the native shaper.
 func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome, *extSession, error) {
 	sh.externalReads = make(map[string]bool)
 	stable := sh.withRules(ShaperInstructions()) + "\n\n" + externalBriefFor(sh.budgetValue()) + "\n\n" + blocksText(blocks)
@@ -1552,6 +1552,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 	defer x.close()
 	defer func() { sh.ev.Record(x.summary()) }()
 	feedback := ""
+	feedbackText := ""
 	var last lastSubmission
 	repeats := readinessRepeats{}
 	for {
@@ -1561,11 +1562,14 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 		if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
 			return budgetStop(sh.budgetValue(), last, "", 0, sh.chargedTime(), x.rounds, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil
 		}
-		sh.s.Progress(fmt.Sprintf("kogen: shaping (external round %d, %d s)", x.rounds+1, sh.elapsed()))
-		clear(sh.externalReads)
 		if feedback != "" {
+			for _, line := range roundFeedbackLines(x.rounds, feedbackText) {
+				sh.s.Progress(line)
+			}
 			feedback = budgetLineFor(sh.budgetValue(), sh.chargedTime()) + "\n\n" + feedback
 		}
+		sh.s.Progress(fmt.Sprintf("kogen: shaping (external round %d, %d s)", x.rounds+1, sh.elapsed()))
+		clear(sh.externalReads)
 		roundStart := sh.ev.clock()
 		res, err := x.round(ctx, feedback)
 		if err != nil {
@@ -1617,6 +1621,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 		if err != nil {
 			return outcome{}, x, err
 		}
+		feedbackText = text
 		feedback = text + "\n\nCumulative proposal manifest: " + string(enc)
 	}
 }

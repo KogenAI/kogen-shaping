@@ -1,0 +1,71 @@
+{
+  "correct": {
+    "files": {
+      "shape/shape.go": {
+        "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -22,6 +22,7 @@\n \t\"sync\"\n \t\"time\"\n \t\"unicode\"\n+\t\"unicode/utf8\"\n \n \t\"github.com/KogenAI/kogen-coordinator/durable\"\n \t\"github.com/KogenAI/kogen-coordinator/git\"\n@@ -1551,7 +1552,7 @@\n \t}\n \tdefer x.close()\n \tdefer func() { sh.ev.Record(x.summary()) }()\n-\tfeedback := \"\"\n+\tfeedback, roundFeedback := \"\", \"\"\n \tvar last lastSubmission\n \trepeats := readinessRepeats{}\n \tfor {\n@@ -1560,6 +1561,9 @@\n \t\t}\n \t\tif budgetSpent(sh.budgetValue(), sh.chargedTime()) {\n \t\t\treturn budgetStop(sh.budgetValue(), last, \"\", 0, sh.chargedTime(), x.rounds, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil\n+\t\t}\n+\t\tfor _, line := range roundFeedbackLines(x.rounds, roundFeedback) {\n+\t\t\tsh.bareProgress(line)\n \t\t}\n \t\tsh.s.Progress(fmt.Sprintf(\"kogen: shaping (external round %d, %d s)\", x.rounds+1, sh.elapsed()))\n \t\tclear(sh.externalReads)\n@@ -1617,8 +1621,33 @@\n \t\tif err != nil {\n \t\t\treturn outcome{}, x, err\n \t\t}\n+\t\troundFeedback = text\n \t\tfeedback = text + \"\\n\\nCumulative proposal manifest: \" + string(enc)\n \t}\n+}\n+\n+func roundFeedbackLines(round int, feedback string) []string {\n+\tif feedback == \"\" {\n+\t\treturn nil\n+\t}\n+\tlines := strings.SplitN(feedback, \"\\n\", 7)\n+\tlines = lines[:min(len(lines), 6)]\n+\tfor i, line := range lines {\n+\t\tprefix := \"  \"\n+\t\tif i == 0 {\n+\t\t\tprefix = fmt.Sprintf(\"kogen: round %d feedback: \", round)\n+\t\t}\n+\t\tline = prefix + strings.Map(controlToSpace, line)\n+\t\tif len(line) > 300 {\n+\t\t\tend := 300\n+\t\t\tfor !utf8.RuneStart(line[end]) {\n+\t\t\t\tend--\n+\t\t\t}\n+\t\t\tline = line[:end]\n+\t\t}\n+\t\tlines[i] = line\n+\t}\n+\treturn lines\n }\n \n func nonNilStrings(s []string) []string {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "Starts the next round before reporting a refusal",
+      "scenario": "A maintainer runs a Shape whose first submission is refused by a gate",
+      "step": "Then shape-log-round-feedback: each refusal is shown before the next round as \"invalid submission:\" with up to 5 more lines and at most 300 bytes per line",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1562,10 +1562,10 @@\n \t\tif budgetSpent(sh.budgetValue(), sh.chargedTime()) {\n \t\t\treturn budgetStop(sh.budgetValue(), last, \"\", 0, sh.chargedTime(), x.rounds, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil\n \t\t}\n+\t\tsh.s.Progress(fmt.Sprintf(\"kogen: shaping (external round %d, %d s)\", x.rounds+1, sh.elapsed()))\n \t\tfor _, line := range roundFeedbackLines(x.rounds, roundFeedback) {\n \t\t\tsh.bareProgress(line)\n \t\t}\n-\t\tsh.s.Progress(fmt.Sprintf(\"kogen: shaping (external round %d, %d s)\", x.rounds+1, sh.elapsed()))\n \t\tclear(sh.externalReads)\n \t\tif feedback != \"\" {\n \t\t\tfeedback = budgetLineFor(sh.budgetValue(), sh.chargedTime()) + \"\\n\\n\" + feedback\n"
+        }
+      }
+    },
+    {
+      "name": "Reports only the first refusal",
+      "scenario": "A maintainer runs a Shape whose first submission is refused by a gate",
+      "step": "Then shape-log-round-feedback: each refusal is shown before the next round as \"invalid submission:\" with up to 5 more lines and at most 300 bytes per line",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1562,8 +1562,10 @@\n \t\tif budgetSpent(sh.budgetValue(), sh.chargedTime()) {\n \t\t\treturn budgetStop(sh.budgetValue(), last, \"\", 0, sh.chargedTime(), x.rounds, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil\n \t\t}\n-\t\tfor _, line := range roundFeedbackLines(x.rounds, roundFeedback) {\n-\t\t\tsh.bareProgress(line)\n+\t\tif x.rounds == 1 {\n+\t\t\tfor _, line := range roundFeedbackLines(x.rounds, roundFeedback) {\n+\t\t\t\tsh.bareProgress(line)\n+\t\t\t}\n \t\t}\n \t\tsh.s.Progress(fmt.Sprintf(\"kogen: shaping (external round %d, %d s)\", x.rounds+1, sh.elapsed()))\n \t\tclear(sh.externalReads)\n"
+        }
+      }
+    },
+    {
+      "name": "Displays five total lines instead of six",
+      "scenario": "A maintainer runs a Shape whose feedback is longer than 6 lines",
+      "step": "Then shape-log-round-feedback: each refusal is shown before the next round as \"invalid submission:\" with up to 5 more lines and at most 300 bytes per line",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1631,7 +1631,7 @@\n \t\treturn nil\n \t}\n \tlines := strings.SplitN(feedback, \"\\n\", 7)\n-\tlines = lines[:min(len(lines), 6)]\n+\tlines = lines[:min(len(lines), 5)]\n \tfor i, line := range lines {\n \t\tprefix := \"  \"\n \t\tif i == 0 {\n"
+        }
+      }
+    },
+    {
+      "name": "Displays a seventh line",
+      "scenario": "A maintainer runs a Shape whose feedback is longer than 6 lines",
+      "step": "Then shape-log-round-feedback: each refusal is shown before the next round as \"invalid submission:\" with up to 5 more lines and at most 300 bytes per line",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1631,7 +1631,7 @@\n \t\treturn nil\n \t}\n \tlines := strings.SplitN(feedback, \"\\n\", 7)\n-\tlines = lines[:min(len(lines), 6)]\n+\tlines = lines[:min(len(lines), 7)]\n \tfor i, line := range lines {\n \t\tprefix := \"  \"\n \t\tif i == 0 {\n"
+        }
+      }
+    },
+    {
+      "name": "Does not budget for the prefix bytes",
+      "scenario": "A maintainer runs a Shape whose feedback is longer than 6 lines",
+      "step": "Then shape-log-round-feedback: each refusal is shown before the next round as \"invalid submission:\" with up to 5 more lines and at most 300 bytes per line",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1638,8 +1638,9 @@\n \t\t\tprefix = fmt.Sprintf(\"kogen: round %d feedback: \", round)\n \t\t}\n \t\tline = prefix + strings.Map(controlToSpace, line)\n-\t\tif len(line) > 300 {\n-\t\t\tend := 300\n+\t\tlimit := 300 + len(prefix)\n+\t\tif len(line) > limit {\n+\t\t\tend := limit\n \t\t\tfor !utf8.RuneStart(line[end]) {\n \t\t\t\tend--\n \t\t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "Logs accepted text even when the first Intent is ready",
+      "scenario": "A maintainer runs a Shape whose first submission is ready",
+      "step": "Then shape-log-round-feedback: a ready first submission produces no round 1 feedback line",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1604,6 +1604,11 @@\n \t\t\t}\n \t\tcase outPrecheck, outQuestionRefused:\n \t\tcase outBlocked, outQuestions, outReady:\n+\t\t\tif out.kind == outReady {\n+\t\t\t\tfor _, line := range roundFeedbackLines(x.rounds, text) {\n+\t\t\t\t\tsh.bareProgress(line)\n+\t\t\t\t}\n+\t\t\t}\n \t\t\treturn out, x, nil\n \t\t}\n \t\tif out.kind == outInvalid {\n"
+        }
+      }
+    }
+  ]
+}

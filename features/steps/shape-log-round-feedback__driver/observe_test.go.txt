@@ -1,0 +1,62 @@
+package shape
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+)
+
+func TestShapeRoundFeedbackAcceptance(t *testing.T) {
+	outside := func(paths ...string) func(int, string) (executor.RoundResult, error) {
+		files := make([]any, 0, len(paths))
+		for _, p := range paths {
+			files = append(files, preFile(p, "x"))
+		}
+		return result(preFiles(files...))
+	}
+	var rounds []func(int, string) (executor.RoundResult, error)
+	switch mode := os.Getenv("ROUND_FEEDBACK_CASE"); mode {
+	case "short":
+		rounds = append(rounds, outside("one.js", "two.js", "three.js"), outside("four.js", "five.js", "six.js", "seven.js"))
+	case "long":
+		// These paths are rejected before any filesystem access. Choose three
+		// lengths so the decorated findings are 299, 300 and 301 bytes.
+		const tail = ": shaping may write only files under .kogen/intents/is-even/ and step files under features/steps/"
+		var paths []string
+		for _, size := range []int{299, 300, 301} {
+			paths = append(paths, strings.Repeat("a", size-2-len(tail)-len(".js"))+".js")
+		}
+		paths = append(paths, "u"+strings.Repeat("é", 170)+".js", "fifth.js", "sixth.js", "seventh.js")
+		rounds = append(rounds, outside(paths...))
+	case "ready":
+	default:
+		t.Fatalf("unknown ROUND_FEEDBACK_CASE %q", mode)
+	}
+	f := newShpFx(t)
+	f.useExternalShape()
+	f.setReport("PASSED", 0)
+	x := &shapeExec{t: t, rounds: append(rounds, result(shpFiles()))}
+	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+	feedback := make([]string, 0, len(x.inputs))
+	for _, in := range x.inputs {
+		feedback = append(feedback, in.Feedback)
+	}
+	failure := ""
+	if err != nil {
+		failure = fmt.Sprint(err)
+	}
+	b, err := json.Marshal(map[string]any{
+		"progress": f.Stderr.String(), "feedback": feedback, "refused": shpRefused(f),
+		"exit": exit, "error": failure, "published": f.exists(preIntentPath),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(os.Getenv("ROUND_FEEDBACK_REPORT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
