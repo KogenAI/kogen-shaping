@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,13 +20,14 @@ import (
 
 // The request check is the model-free first step of a new `kogen intent shape`: it reads the
 // request text and the checkout, and spends no provider request, shaper round or Kogen check.
-// It has six findings, each with one treatment:
+// It has seven findings, each with one treatment:
 //
 //   - the request names a protected file as something to edit: the demand is removed, a line says
 //     the change must not touch the file, and the repaired text replaces the request;
 //   - two scenarios have the same observable outcome, a scenario has no observable outcome, text
 //     after a blank line was read as part of a scenario, a scenario name is longer than
-//     requestNameLimit characters, or a referenced path does not exist in the checkout: the
+//     requestNameLimit characters, a referenced path does not exist in the checkout, or a
+//     `Depends-on:` line names an Intent no commit of HEAD carries as `Kogen-Intent:`: the
 //     request is refused, naming the request line of each scenario.
 //
 // Scenarios are the numbered items under an `## Acceptance` heading, each stating its observable
@@ -280,7 +283,52 @@ func requestFindings(root, request string) []string {
 			lines = append(lines, fmt.Sprintf("`%s` does not exist in the checkout: name a path that exists, or say what to create and where", token))
 		}
 	}
+	for _, slug := range unlandedPrerequisites(root, request) {
+		lines = append(lines, fmt.Sprintf("`Depends-on: %s` names a prerequisite that is not in this checkout's history (no commit carries `Kogen-Intent: %s`): land it first, or remove the line", slug, slug))
+	}
 	return lines
+}
+
+// requestDependsOn matches a request line naming a prerequisite Intent by its slug, alone or as
+// repo/slug (the form Studio's queue import writes).
+var requestDependsOn = regexp.MustCompile(`(?mi)^Depends-on:\s*(?:([A-Za-z0-9][\w.-]*)/)?([A-Za-z0-9][\w.-]*)\s*$`)
+
+// unlandedPrerequisites are the slugs of the request's `Depends-on:` lines for which no commit of
+// the checkout's HEAD has the whole trailer line `Kogen-Intent: <slug>`, the trailer Kogen writes
+// on the commit of a built Intent. A request that depends on an Intent which has not landed
+// cannot pass Verify or Review; without this check that was found one to two hours later, in
+// Review. A prerequisite named in another repository, and a checkout whose history cannot be
+// read, are not judged.
+func unlandedPrerequisites(root, request string) []string {
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(root))
+		out, err := cmd.Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	var missing []string
+	seen := map[string]bool{}
+	for _, m := range requestDependsOn.FindAllStringSubmatch(request, -1) {
+		repo, slug := m[1], m[2]
+		if repo != "" {
+			url, _ := git("config", "--get", "remote.origin.url")
+			if !strings.EqualFold(strings.TrimSuffix(path.Base(url), ".git"), repo) {
+				continue
+			}
+		}
+		if seen[slug] {
+			continue
+		}
+		seen[slug] = true
+		out, err := git("log", "-1", "--format=%H", "--extended-regexp", "--grep", "^Kogen-Intent: "+regexp.QuoteMeta(slug)+"$", "HEAD")
+		if err != nil {
+			return nil
+		}
+		if out == "" {
+			missing = append(missing, slug)
+		}
+	}
+	return missing
 }
 
 // checkRequest is the request check of a new shaping. It returns the request Shape continues

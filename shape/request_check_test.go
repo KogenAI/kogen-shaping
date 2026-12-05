@@ -2,6 +2,7 @@ package shape
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,5 +97,49 @@ func TestExplicitBoundaryProblems(t *testing.T) {
 				t.Fatalf("got %q, want %d problems", got, c.want)
 			}
 		})
+	}
+}
+
+func TestRequestFindingsUnlandedPrerequisite(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("remote", "add", "origin", "https://github.com/KogenAI/demo.git")
+	git("commit", "-q", "--allow-empty", "-m", "Add search", "-m", "Kogen-Intent: knowledge-search")
+	body := "\n\n## Acceptance\n1. A. Outcome: x is 1.\n"
+	cases := []struct {
+		name, request string
+		want          []string
+	}{
+		{"landed", "Depends-on: knowledge-search" + body, nil},
+		{"not landed", "Depends-on: knowledge-search\nDepends-on: product-index" + body, []string{"`Depends-on: product-index` names a prerequisite that is not in this checkout's history"}},
+		{"slug only as a prefix of a trailer", "Depends-on: knowledge" + body, []string{"`Depends-on: knowledge` names a prerequisite"}},
+		{"repo/slug in this repository, landed", "Depends-on: demo/knowledge-search" + body, nil},
+		{"repo/slug in this repository, not landed", "Depends-on: demo/product-index" + body, []string{"`Depends-on: product-index`"}},
+		{"repo/slug in another repository", "Depends-on: other/product-index" + body, nil},
+		{"named twice", "Depends-on: product-index\nDepends-on: product-index" + body, []string{"`Depends-on: product-index`"}},
+		{"not a line of its own", "This row Depends-on: product-index" + body, nil},
+	}
+	for _, c := range cases {
+		got := requestFindings(root, c.request)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: findings %q, want %d", c.name, got, len(c.want))
+			continue
+		}
+		for i, w := range c.want {
+			if !strings.Contains(got[i], w) {
+				t.Errorf("%s: finding %q lacks %q", c.name, got[i], w)
+			}
+		}
+	}
+	if got := requestFindings(t.TempDir(), "Depends-on: product-index"+body); len(got) != 0 {
+		t.Errorf("a checkout without history: findings %q, want none", got)
 	}
 }
