@@ -175,7 +175,7 @@ func TestParseDecisionCheck(t *testing.T) {
 	}{
 		{"omitted required field", []any{good(), good(), without("why")}, "item 3 is malformed: why is missing"},
 		{"wrong type", []any{with("statement", 7)}, "item 1 is malformed: statement must be a string"},
-		{"wrong enum", []any{with("verdict", "maybe")}, "item 1 is malformed: verdict must be one of follows, contradicts, consequence, unsupported"},
+		{"wrong enum", []any{with("verdict", "maybe")}, "item 1 is malformed: verdict must be one of follows, contradicts, overrides, consequence, unsupported"},
 		{"nonobject", []any{good(), nil}, "item 2 is malformed: must be an object"},
 		{"count malformed items", []any{good(), without("why"), with("verdict", "maybe")}, "item 2 is malformed: why is missing (2 malformed items)"},
 		{"required order", []any{map[string]any{}}, "item 1 is malformed: statement is missing"},
@@ -193,11 +193,11 @@ func TestParseDecisionCheck(t *testing.T) {
 		})
 	}
 	var valid []any
-	for _, value := range []string{"follows", "contradicts", "consequence", "unsupported"} {
+	for _, value := range []string{"follows", "contradicts", "overrides", "consequence", "unsupported"} {
 		valid = append(valid, with("verdict", value))
 	}
 	wantItems := []decisionItem{}
-	for _, value := range []string{"follows", "contradicts", "consequence", "unsupported"} {
+	for _, value := range []string{"follows", "contradicts", "overrides", "consequence", "unsupported"} {
 		wantItems = append(wantItems, decisionItem{statement: "s", quotes: []string{"q"}, verdict: value, intentValue: "", requestValue: "", difference: "", why: "w"})
 	}
 	got, err := parseDecisionCheck(map[string]any{"items": valid})

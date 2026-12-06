@@ -24,7 +24,7 @@ const decisionInstructions = `You check the stated decisions of one candidate In
 Give one item for every line of the candidate's "## Decisions" section and for every explicit result the intent states for a concrete input in its prose or examples. For each item give:
 - statement: text copied exactly from intent.md (for a Decisions line, the whole line);
 - request_quotes: the passages of the request that support or contradict it, each copied exactly from the request (none when the request is silent);
-- verdict: follows (the request, a recorded answer, or an evidenced or assumed Decision supports the value), contradicts (the request states a different value), consequence (no quote states it, but it follows from quoted request text and contradicts nothing in the request) or unsupported (none supports it);
+- verdict: follows (the request, a recorded answer, or an evidenced or assumed Decision supports the value), contradicts (the request states a different value), overrides (the Decision sets request text aside in one of the two cases defined below), consequence (no quote states it, but it follows from quoted request text and contradicts nothing in the request) or unsupported (none supports it);
 - intent_value, request_value and difference: the two values and what makes them differ, for contradicts only;
 - why: one short reason.
 Every item carries every field, including why; a field with nothing to say is the empty string (an empty list for request_quotes), never omitted.
@@ -38,6 +38,7 @@ A Decision line may be marked as an assumption with (assumption: <what the user 
 For a concrete result in prose or examples, read the corresponding Decisions before judging support. A consistent restatement of an evidenced or assumed Decision follows; it does not need a second copy of the marker on every prose line. Existing repository formats and access messages supported by those Decisions do not need to be specified again by the user. Still report explicit request conflicts, including a Decision narrowing a required set of outcomes, even when that Decision has evidence or an assumption.
 For a Decision that preserves an existing repository value, use the observed repository evidence below: if it shows the stated current value, give follows without requiring a request quote. A citation name alone is not proof. Give unsupported when the observed evidence does not establish the claimed value, including a keep-unchanged claim with a different value. A new choice with neither evidence nor a recorded assumption remains unsupported. Explicit request conflicts still contradict even when the repository currently differs.
 A request may state an absolute guarantee (for example "exactly once", "never", "always", "nothing left behind" or "every"). Give contradicts for a Decision that restates such a guarantee as only its weaker half, such as at-most-once, at-least-once or best-effort, or for a concrete result in prose or examples that does the same, even when the Decision carries an assumption marker; give intent_value the weaker reading and request_value the quoted guarantee. A Decision that keeps the full guarantee, or that states how the interrupted case is covered so that the item is neither lost nor repeated, is not affected. When the full guarantee is not achievable, the Intent must state that limit as an open question for the owner instead of silently picking the weak half.
+Give overrides in exactly two cases. (a) The request contains explicit statements that cannot all hold together (for example a rule, an expected result, an exit status or a scenario that contradict each other), and the Decision resolves that by keeping some and setting the others aside; quote every conflicting request passage in request_quotes, so the owner can rewrite them. (b) The request presents alternatives (either/or, option A or option B, "the owner decides", "has not said which", "to be decided by <person>"), states that the choice is not made, and does NOT delegate it to Kogen or the implementer, and the Decision picks one alternative; quote in request_quotes the request passage that leaves the choice open. Wording that delegates the choice ("Kogen must pick one", "choose either", "the implementer decides", "record the choice") is not case (b): picking one then follows or is consequence. In both cases the Decision's reason, an (assumption: ...) or an (evidence: ...) does not make it acceptable; leave intent_value, request_value and difference empty if no single pair of values captures it. These are NOT overrides: changing files, tests, fixtures, generated files or golden files outside a stated scope list when the requested change requires it (give consequence, with the quote of the change that requires it); choosing wording, values or names the request leaves open; anything the request delegates; a Decision consistent with the request. An assumption is only for a detail the request does not fix (wording, a field value, a name); an assumption does not make an override acceptable.
 Answer by calling ` + SubmitDecisionCheckTool + `.`
 
 // assumptionRule is the feedback line that says exactly how to mark an assumption.
@@ -50,7 +51,7 @@ func decisionSchema() map[string]any {
 		"properties": map[string]any{
 			"statement":      s,
 			"request_quotes": map[string]any{"type": "array", "items": s},
-			"verdict":        map[string]any{"type": "string", "enum": []any{"follows", "contradicts", "consequence", "unsupported"}},
+			"verdict":        map[string]any{"type": "string", "enum": []any{"follows", "contradicts", "overrides", "consequence", "unsupported"}},
 			"intent_value":   s,
 			"request_value":  s,
 			"difference":     s,
@@ -163,8 +164,8 @@ func parseDecisionCheck(args map[string]any) ([]decisionItem, error) {
 					problem = "unknown field " + unknown[0]
 				}
 			}
-			if problem == "" && !slices.Contains([]string{"follows", "contradicts", "consequence", "unsupported"}, it.verdict) {
-				problem = "verdict must be one of follows, contradicts, consequence, unsupported"
+			if problem == "" && !slices.Contains([]string{"follows", "contradicts", "overrides", "consequence", "unsupported"}, it.verdict) {
+				problem = "verdict must be one of follows, contradicts, overrides, consequence, unsupported"
 			}
 		}
 		if problem != "" {
@@ -263,7 +264,7 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 	counts := map[string]int{}
 	events := make([]any, len(items))
 	var problems []string
-	refused, conflicts, unsupported, malformed := 0, 0, false, false
+	refused, conflicts, overridden, unsupported, malformed := 0, 0, 0, false, false
 	for i := range items {
 		it := &items[i]
 		rawVerdict := it.verdict
@@ -278,6 +279,11 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 			supported = supported && containsNormalized(request, q)
 		}
 		if !supported {
+			it.verdict = "unsupported"
+		}
+		// An override must quote the request text it sets aside; without a grounded quote it is
+		// judged as unsupported, as any ungrounded finding is.
+		if it.verdict == "overrides" && !requestSpeaks(request, it.quotes) {
 			it.verdict = "unsupported"
 		}
 		modelVerdict := it.verdict
@@ -329,6 +335,29 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 			events[i].(map[string]any)["reported_statement"] = reported
 		}
 		marked := it.verdict == "unsupported" && markedStatement(intent, it.statement)
+		overrides := it.verdict == "overrides"
+		if overrides {
+			// An assumption or evidence marker is no way out: the request itself is in the way.
+			refused++
+			overridden++
+			malformed = malformed || malformedAssumption(statementLine(intent, it.statement))
+			quoted := make([]string, len(it.quotes))
+			for j, q := range it.quotes {
+				quoted[j] = `"` + q + `"`
+			}
+			where := "the quoted statement"
+			if at := strings.Index(intent, it.statement); at >= 0 {
+				where = fmt.Sprintf("intent.md line %d", 1+strings.Count(intent[:at], "\n"))
+			}
+			problems = append(problems, fmt.Sprintf("statement: %s | request_quotes: %s | verdict: overrides | why: %s", it.statement, strings.Join(quoted, ", "), it.why),
+				fmt.Sprintf("fix for %s: this decision either keeps some of the quoted request statements that cannot all hold together and sets the others aside, or picks one of the alternatives the quoted request passage says are not chosen and does not delegate the choice; an assumption does not make that acceptable. Follow the quoted request lines. If they cannot all hold together, or the request leaves the choice open without delegating it, the request needs rewriting or an owner decision: state that and name the quoted lines instead of picking a side.", where))
+			if refusalNote != nil {
+				if note := refusalNote(it.statement); note != "" {
+					problems = append(problems, note)
+				}
+			}
+			continue
+		}
 		if it.verdict == "follows" || (marked && !paraphrasedConflict) {
 			continue
 		}
@@ -405,6 +434,9 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 		}
 	}
 	event := map[string]any{"event": "decision_check", "follows": counts["follows"], "contradicts": counts["contradicts"], "unsupported": counts["unsupported"], "consequence": counts["consequence"], "items": events}
+	if overridden > 0 {
+		event["overrides"] = counts["overrides"]
+	}
 	if len(problems) == 0 {
 		return event, nil, marks, notes
 	}
@@ -414,6 +446,9 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 	}
 	if conflicts > 0 {
 		head = fmt.Sprintf("Decision check: %d stated decisions are not supported by the request; resolve each explicit conflict using the requirement below:", refused)
+	}
+	if overridden > 0 && conflicts == 0 && !unsupported {
+		head = fmt.Sprintf("Decision check: %d stated decisions set aside request statements that conflict with each other, or pick one alternative the request leaves open without delegating the choice; an assumption is not accepted for that; follow the quoted request passages, or have the request rewritten or the owner decide:", refused)
 	}
 	feedback := []string{head}
 	if malformed {
