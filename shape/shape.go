@@ -880,6 +880,7 @@ type shaping struct {
 	// submission reported the same one.
 	guaranteeReports map[string]int
 	guaranteeAsk     *guaranteeConflict
+	ownerAsk         *ownerChoice
 	notes            []string       // advisory notes for the shaper's next answer
 	decisionUsage    provider.Usage // the native decision checks' tokens
 	decisionRounds   int            // the external decision check sessions' rounds
@@ -2582,14 +2583,21 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 		staticRan := sh.staticLast != lastStatic && sh.staticLast != nil && sh.staticLast.executed
 		run.overlapped = (staticRan && sh.overlapSince(run, "static", staticBefore)) || sh.overlapSince(run, "model_checks", modelBefore)
 	}
-	if ask := sh.guaranteeAsk; ask != nil {
-		// The same guarantee conflict, reported again: the caller decides, not another rewrite.
+	var ask interface{ question() map[string]any }
+	if sh.guaranteeAsk != nil {
+		ask = sh.guaranteeAsk
+	} else if sh.ownerAsk != nil {
+		ask = sh.ownerAsk
+	}
+	if ask != nil {
+		// The same guarantee conflict, reported again, or a choice the request reserves for the
+		// owner: the caller decides, not another rewrite.
 		sh.collectBatch()
 		run.stop()
 		if err := sh.leaveDraftProposed(); err != nil {
 			return cheapResult{}, err
 		}
-		return cheapResult{text: "accepted: the guarantee conflict is put to the caller", out: outcome{kind: outQuestions, questions: []map[string]any{ask.question()}}, done: true}, nil
+		return cheapResult{text: "accepted: the question is put to the caller", out: outcome{kind: outQuestions, questions: []map[string]any{ask.question()}}, done: true}, nil
 	}
 	if held := sh.collectBatch(); len(held) > 0 {
 		return cheapResult{held: held, readiness: run}, nil

@@ -37,13 +37,13 @@ func TestCheckItemsStateAllFieldsRequired(t *testing.T) {
 	if got, want := lit["required"], []any{"literal", "source", "source_quote", "package_value", "why", "status"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("literal required = %v", got)
 	}
-	if got, want := dec["required"], []any{"statement", "request_quotes", "verdict", "intent_value", "request_value", "difference", "why"}; !reflect.DeepEqual(got, want) {
+	if got, want := dec["required"], []any{"statement", "request_quotes", "verdict", "intent_value", "request_value", "difference", "alternatives", "why"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("decision required = %v", got)
 	}
 	if n := len(lit["properties"].(map[string]any)); n != 6 || lit["additionalProperties"] != false || literalToolDef()["strict"] != true {
 		t.Errorf("literal item shape changed: %d properties", n)
 	}
-	if n := len(dec["properties"].(map[string]any)); n != 7 || dec["additionalProperties"] != false || decisionToolDef()["strict"] != true {
+	if n := len(dec["properties"].(map[string]any)); n != 8 || dec["additionalProperties"] != false || decisionToolDef()["strict"] != true {
 		t.Errorf("decision item shape changed: %d properties", n)
 	}
 }

@@ -26,8 +26,9 @@ Give one item for every line of the candidate's "## Decisions" section and for e
 - request_quotes: the passages of the request that support or contradict it, each copied exactly from the request (none when the request is silent);
 - verdict: follows (the request, a recorded answer, or an evidenced or assumed Decision supports the value), contradicts (the request states a different value), overrides (the Decision sets request text aside in one of the two cases defined below), consequence (no quote states it, but it follows from quoted request text and contradicts nothing in the request) or unsupported (none supports it);
 - intent_value, request_value and difference: the two values and what makes them differ, for contradicts only;
+- alternatives: for overrides case (b) only, the short labels (a few words each, in the request's own terms) of the alternatives the request leaves to the owner; the empty list otherwise;
 - why: one short reason.
-Every item carries every field, including why; a field with nothing to say is the empty string (an empty list for request_quotes), never omitted.
+Every item carries every field, including why; a field with nothing to say is the empty string (an empty list for request_quotes and alternatives), never omitted.
 Give consequence, with the request quote it follows from, for a statement that is a plausible consequence of request text (what the request implies, such as a refusal status or a label for something the request asks for), a testable restatement of a request instruction (a marker, example or measurement that checks what the request asks), or a detail the request leaves to the builder and does not decide otherwise. Never give consequence when the statement differs from any value the request gives, narrows, removes or adds scope the request does not ask for, or has no request passage to quote; give contradicts or unsupported then.
 Compare values, not notation: before comparing, normalise digit grouping (1,000 and 1000), percentages and fractions (50% and 0.5), units of the same quantity (2 minutes and 120 seconds), date layouts, the order of a list whose order does not matter, and letter case where case does not matter.
 A statement that restates the request's value in another notation follows the request.
@@ -38,7 +39,7 @@ A Decision line may be marked as an assumption with (assumption: <what the user 
 For a concrete result in prose or examples, read the corresponding Decisions before judging support. A consistent restatement of an evidenced or assumed Decision follows; it does not need a second copy of the marker on every prose line. Existing repository formats and access messages supported by those Decisions do not need to be specified again by the user. Still report explicit request conflicts, including a Decision narrowing a required set of outcomes, even when that Decision has evidence or an assumption.
 For a Decision that preserves an existing repository value, use the observed repository evidence below: if it shows the stated current value, give follows without requiring a request quote. A citation name alone is not proof. Give unsupported when the observed evidence does not establish the claimed value, including a keep-unchanged claim with a different value. A new choice with neither evidence nor a recorded assumption remains unsupported. Explicit request conflicts still contradict even when the repository currently differs.
 A request may state an absolute guarantee (for example "exactly once", "never", "always", "nothing left behind" or "every"). Give contradicts for a Decision that restates such a guarantee as only its weaker half, such as at-most-once, at-least-once or best-effort, or for a concrete result in prose or examples that does the same, even when the Decision carries an assumption marker; give intent_value the weaker reading and request_value the quoted guarantee. A Decision that keeps the full guarantee, or that states how the interrupted case is covered so that the item is neither lost nor repeated, is not affected. When the full guarantee is not achievable, the Intent must state that limit as an open question for the owner instead of silently picking the weak half.
-Give overrides in exactly two cases. (a) The request contains explicit statements that cannot all hold together (for example a rule, an expected result, an exit status or a scenario that contradict each other), and the Decision resolves that by keeping some and setting the others aside; quote every conflicting request passage in request_quotes, so the owner can rewrite them. (b) The request presents alternatives (either/or, option A or option B, "the owner decides", "has not said which", "to be decided by <person>"), states that the choice is not made, and does NOT delegate it to Kogen or the implementer, and the Decision picks one alternative; quote in request_quotes the request passage that leaves the choice open. Wording that delegates the choice ("Kogen must pick one", "choose either", "the implementer decides", "record the choice") is not case (b): picking one then follows or is consequence. In both cases the Decision's reason, an (assumption: ...) or an (evidence: ...) does not make it acceptable; leave intent_value, request_value and difference empty if no single pair of values captures it. These are NOT overrides: changing files, tests, fixtures, generated files or golden files outside a stated scope list when the requested change requires it (give consequence, with the quote of the change that requires it); choosing wording, values or names the request leaves open; anything the request delegates; a Decision consistent with the request. An assumption is only for a detail the request does not fix (wording, a field value, a name); an assumption does not make an override acceptable.
+Give overrides in exactly two cases. (a) The request contains explicit statements that cannot all hold together (for example a rule, an expected result, an exit status or a scenario that contradict each other), and the Decision resolves that by keeping some and setting the others aside; quote every conflicting request passage in request_quotes, so the owner can rewrite them. (b) The request presents alternatives (either/or, option A or option B, "the owner decides", "has not said which", "to be decided by <person>"), states that the choice is not made, and does NOT delegate it to Kogen or the implementer, and the Decision picks one alternative, or leaves the choice open (for example "Shape does not choose; the owner chooses at approval and Build implements that choice": approval approves an exact Intent and nobody chooses there); give the alternatives labels; quote in request_quotes the request passage that leaves the choice open. Wording that delegates the choice ("Kogen must pick one", "choose either", "the implementer decides", "record the choice") is not case (b): picking one then follows or is consequence. In both cases the Decision's reason, an (assumption: ...) or an (evidence: ...) does not make it acceptable; leave intent_value, request_value and difference empty if no single pair of values captures it. These are NOT overrides: changing files, tests, fixtures, generated files or golden files outside a stated scope list when the requested change requires it (give consequence, with the quote of the change that requires it); choosing wording, values or names the request leaves open; anything the request delegates; a Decision consistent with the request. An assumption is only for a detail the request does not fix (wording, a field value, a name); an assumption does not make an override acceptable.
 Answer by calling ` + SubmitDecisionCheckTool + `.`
 
 // assumptionRule is the feedback line that says exactly how to mark an assumption.
@@ -55,9 +56,10 @@ func decisionSchema() map[string]any {
 			"intent_value":   s,
 			"request_value":  s,
 			"difference":     s,
+			"alternatives":   map[string]any{"type": "array", "items": s},
 			"why":            map[string]any{"type": "string", "description": "Present on every item, never omitted; the empty string when there is nothing to say."},
 		},
-		"required":             []any{"statement", "request_quotes", "verdict", "intent_value", "request_value", "difference", "why"},
+		"required":             []any{"statement", "request_quotes", "verdict", "intent_value", "request_value", "difference", "alternatives", "why"},
 		"additionalProperties": false,
 	}
 	return map[string]any{
@@ -87,6 +89,7 @@ type decisionItem struct {
 	intentValue  string
 	requestValue string
 	difference   string
+	alternatives []string
 	why          string
 }
 
@@ -106,7 +109,25 @@ func parseDecisionCheck(args map[string]any) ([]decisionItem, error) {
 			problem = "must be an object"
 		} else {
 			fields := []string{"statement", "request_quotes", "verdict", "intent_value", "request_value", "difference", "why"}
+			// alternatives is optional for the parser: an answer without it has no owner choice to put.
+			if value, exists := m["alternatives"]; exists {
+				list, ok := value.([]any)
+				if !ok {
+					problem = "alternatives must be a list"
+				}
+				for _, a := range list {
+					text, ok := a.(string)
+					if !ok {
+						problem = "alternatives must contain only strings"
+						break
+					}
+					it.alternatives = append(it.alternatives, text)
+				}
+			}
 			for _, field := range fields {
+				if problem != "" {
+					break
+				}
 				value, exists := m[field]
 				if !exists {
 					problem = field + " is missing"
@@ -155,7 +176,7 @@ func parseDecisionCheck(args map[string]any) ([]decisionItem, error) {
 			if problem == "" {
 				var unknown []string
 				for field := range m {
-					if !slices.Contains(fields, field) {
+					if !slices.Contains(fields, field) && field != "alternatives" {
 						unknown = append(unknown, field)
 					}
 				}
@@ -327,6 +348,9 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 		counts[it.verdict]++
 		events[i] = map[string]any{"statement": it.statement, "request_quotes": it.quotes, "verdict": it.verdict,
 			"intent_value": it.intentValue, "request_value": it.requestValue, "difference": it.difference, "why": it.why}
+		if it.verdict == "overrides" && len(it.alternatives) > 0 {
+			events[i].(map[string]any)["alternatives"] = it.alternatives
+		}
 		if modelVerdict != it.verdict {
 			events[i].(map[string]any)["advisory"] = true
 			events[i].(map[string]any)["model_verdict"] = modelVerdict
@@ -603,6 +627,7 @@ func (sh *shaping) decisionCheckWithEvidence(ctx context.Context, intent, eviden
 		sh.pendingMarks = normalizedMarks
 		sh.ev.Record(event)
 		sh.noteGuaranteeConflicts(items)
+		sh.noteOwnerChoice(event)
 		sh.pendingMarks = append(sh.pendingMarks, marks...)
 		sh.notes = append(sh.notes, notes...)
 	})
@@ -659,6 +684,61 @@ func (c *guaranteeConflict) question() map[string]any {
 			map[string]any{"label": "Leave the unconfirmed delivery unresent (it may then not arrive at all)", "recommended": false},
 		},
 	}
+}
+
+// ownerChoice is a product choice the request reserves for the owner that a Decision picked or
+// left open: the shaper cannot settle it by rewriting.
+type ownerChoice struct {
+	alternatives []string
+	quote        string
+}
+
+// noteOwnerChoice sets the caller question for the first grounded overrides item of case (b),
+// one that names at least two alternatives: the event's final verdict is overrides only for an
+// item whose statement and request quote are grounded.
+func (sh *shaping) noteOwnerChoice(event map[string]any) {
+	if sh.ownerAsk != nil {
+		return
+	}
+	items, _ := event["items"].([]any)
+	for _, raw := range items {
+		m, _ := raw.(map[string]any)
+		alts, _ := m["alternatives"].([]string)
+		if m["verdict"] != "overrides" || len(alts) == 0 {
+			continue
+		}
+		var labels []string
+		for _, a := range alts {
+			if a = normalizeWhitespace(a); a != "" && !slices.Contains(labels, a) {
+				labels = append(labels, a)
+			}
+		}
+		if len(labels) < 2 {
+			continue
+		}
+		quotes, _ := m["request_quotes"].([]string)
+		quote := ""
+		if len(quotes) > 0 {
+			quote = quotes[0]
+		}
+		sh.ownerAsk = &ownerChoice{alternatives: labels, quote: quote}
+		sh.ev.Record(map[string]any{"event": "owner_choice_escalated", "alternatives": labels, "request_quote": quote, "submission": sh.submissions})
+		return
+	}
+}
+
+// question is the one question for the caller: which alternative the owner wants. No option is
+// recommended.
+func (c *ownerChoice) question() map[string]any {
+	options := make([]any, len(c.alternatives))
+	for i, a := range c.alternatives {
+		options[i] = map[string]any{"label": a, "recommended": false}
+	}
+	text := "The request leaves a product choice to the owner and does not delegate it to Kogen. Which behavior is wanted?"
+	if c.quote != "" {
+		text = fmt.Sprintf("The request leaves a product choice to the owner and does not delegate it to Kogen (%q). Which behavior is wanted?", c.quote)
+	}
+	return map[string]any{"question": text, "kind": "product", "options": options}
 }
 
 // askDecisionCheck gives the decision check's input to the model, or to the external executor, and
