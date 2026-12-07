@@ -3,7 +3,7 @@ package shape
 import "time"
 
 func shapeAnswerLimit(sinceSubmit int) bool {
-	return sinceSubmit >= noToolLimit
+	return sinceSubmit >= noToolLimit()
 }
 
 func shapeTurnCounts(turns *turnCounter, ev *Evidence, requests *int, budget time.Duration, elapsed func() time.Duration) {
