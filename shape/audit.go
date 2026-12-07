@@ -518,7 +518,12 @@ func (sh *shaping) auditConfirmed(ev contractEvidence, scenarios []project.Scena
 	out.invented = len(lines) > 0
 	if sh.auditDeferred() {
 		lines, fixes = sh.auditFailureLines(ev, scenarios, audit, questions)
-		out.contradictions, out.fixes = append(out.contradictions, lines...), append(out.fixes, fixes...)
+		if expOn("SH-EXTRA-UFM") {
+			out.notes = append(out.notes, lines...)
+			out.notes = append(out.notes, fixes...)
+		} else {
+			out.contradictions, out.fixes = append(out.contradictions, lines...), append(out.fixes, fixes...)
+		}
 	}
 	return out
 }
@@ -528,4 +533,5 @@ func (c *contractConfirmed) addAudit(a contractConfirmed) {
 	c.invented = c.invented || a.invented
 	c.contradictions = append(c.contradictions, a.contradictions...)
 	c.fixes = append(c.fixes, a.fixes...)
+	c.notes = append(c.notes, a.notes...)
 }

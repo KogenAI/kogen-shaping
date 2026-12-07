@@ -1417,13 +1417,16 @@ func wrongHeadline(n int, slug string, seconds int) string {
 		"At least one wrong implementation of each property must fail that step with an AssertionError thrown by a step file the Intent lists under Acceptance, after the earlier steps of that scenario passed. "+
 		"Kogen runs the candidate's acceptance once per implementation in an isolated copy, at most %d runs and %d seconds per candidate. "+
 		"Make the steps assert the property, or supply a plausible wrong implementation that only gets the property wrong; resubmitting this candidate unchanged is refused again.",
-		n, project.IntentDir(slug), controlsMaxRuns, seconds)
+		n, project.IntentDir(slug), controlsRunLimit(), seconds)
 }
 
 // wrongImplementationCheck runs the candidate's acceptance against the implementations of its
 // controls.json, for the checked properties of the review. It returns the refusal, empty when
 // the candidate may go on. It makes no model request.
 func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (contractConfirmed, error) {
+	if expOn("SH-079") {
+		return contractConfirmed{}, nil
+	}
 	if sh.ready == nil || (len(sh.reviewProps) == 0 && len(sh.requiredControls) == 0) {
 		return contractConfirmed{}, nil
 	}
@@ -1641,6 +1644,9 @@ func (sh *shaping) controlsFile(intent *project.Intent, scenarios []project.Scen
 		rules.steps = sh.cfg.Acceptance.StepsDir
 	}
 	cf, problems := parseControls(raw, scenarios, feature, rules)
+	if expOn("SH-080") && cf != nil {
+		cf.wrong = sh.firstWrongPerProperty(cf.wrong, scenarios, feature)
+	}
 	return cf, problems, nil
 }
 
@@ -1735,11 +1741,11 @@ func (sh *shaping) withControlsProblems(confirmed contractConfirmed) (contractCo
 func controlsRunCap(cf *controlsFile) []string {
 	checks := len(controlsWitnessChecks(cf))
 	n := 1 + len(cf.wrong) + checks
-	if n > controlsMaxRuns && checks > 0 {
-		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation, %d configured check(s) with the correct implementation alone and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.", n, checks, len(cf.wrong), controlsMaxRuns, controlsMaxRuns-1-checks)}
+	if n > controlsRunLimit() && checks > 0 {
+		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation, %d configured check(s) with the correct implementation alone and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.", n, checks, len(cf.wrong), controlsRunLimit(), controlsRunLimit()-1-checks)}
 	}
-	if n > controlsMaxRuns {
-		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.", n, len(cf.wrong), controlsMaxRuns, controlsMaxRuns-1)}
+	if n > controlsRunLimit() {
+		return []string{fmt.Sprintf("- run cap: this candidate needs %d runs (the correct implementation and %d wrong ones), above the cap of %d runs per candidate; nothing was run. Supply at most %d wrong implementations.", n, len(cf.wrong), controlsRunLimit(), controlsRunLimit()-1)}
 	}
 	return nil
 }

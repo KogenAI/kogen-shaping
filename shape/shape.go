@@ -2450,10 +2450,15 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		beforeContract := sh.ready
 		sh.contractRan = true
 		var confirmed contractConfirmed
+		var contractNotes []string
 		if err := sh.ev.Timed("contract", func() (err error) {
+			if expOn("SH-071") {
+				return nil
+			}
 			if confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {
 				return err
 			}
+			contractNotes = confirmed.notes
 			if confirmed.empty() {
 				confirmed, err = sh.wrongImplementationCheck(ctx, hash)
 			} else {
@@ -2461,6 +2466,13 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			}
 			return err
 		}); err != nil {
+			return "", outcome{}, err
+		}
+		if expOn("SH-072") && !confirmed.empty() {
+			contractNotes = append(contractNotes, confirmed.all()...)
+			confirmed = contractConfirmed{}
+		}
+		if err := sh.contractNotesToIntent(contractNotes); err != nil {
 			return "", outcome{}, err
 		}
 		if !confirmed.empty() {
