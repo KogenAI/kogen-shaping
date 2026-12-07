@@ -211,11 +211,16 @@ func TestShapeNarrowCorrectionsRetainTheModelAndStepFilesAlreadySubmitted(t *tes
 	modelPath := project.ModelPath(shpSlug)
 	intent := strings.Replace(shpScopedIntentMD, "Model: not applicable — a pure function without state",
 		"Model: "+modelPath+" invariants=Safety seed=7 samples=2 steps=2", 1)
+	const tracePath, traceBody = "traces/safety.trace", "deposit\n"
+	intent = strings.Replace(intent, "## Tests", specReplaySectionText(tracePath, traceBody, "safety-replay", "Safety")+"\n## Tests", 1)
 	files := shpFiles()["files"].([]any)
 	files[0] = map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent}
 	proposed := append(files, map[string]any{"path": modelPath, "content": shpModel})
 	narrow := map[string]any{"files": proposed[:2]}
 	f := newShpFx(t, shpSubmit("c1", map[string]any{"files": proposed}), shpSubmit("c2", narrow), shpSubmit("c3", narrow), shpSubmit("c4", narrow))
+	f.write(tracePath, traceBody)
+	f.git("add", tracePath)
+	f.git("commit", "-qm", "spec replay trace")
 	f.newSession()
 	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: shpSlug, Request: "Add calc.is_even(n).", Client: f.Client, Tools: tools})
 	if err != nil || exit != 0 {
