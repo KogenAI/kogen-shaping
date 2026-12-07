@@ -8,7 +8,12 @@ import (
 // readinessRepeatLimit is how many times an external shaper may be handed the same readiness
 // failures before shaping stops. Each return costs a round and a readiness run; when the
 // failures have not changed, neither can change what the shaper has to act on.
-const readinessRepeatLimit = 3
+func readinessRepeatLimit() int {
+	if expOn("SH-015") {
+		return 5
+	}
+	return 3
+}
 
 // readinessVolatile is what differs between two readings of the same failures: the package
 // hash, HEAD and evidence file the observations were recorded for, and the scratch directory
@@ -36,7 +41,7 @@ func (r readinessRepeats) note(observations string) int {
 func readinessRepeatNotice(count int) string {
 	return fmt.Sprintf("\n\nThese readiness failures are identical to the ones already returned (%d times). Submitting the package again without changing "+
 		"what they name returns them again, and returning them %d times stops shaping. Repair the named assertion or step, or acknowledge it "+
-		"as legitimate missing-feature red by resubmitting the exact current artifact.", count, readinessRepeatLimit)
+		"as legitimate missing-feature red by resubmitting the exact current artifact.", count, readinessRepeatLimit())
 }
 
 // readinessRepeatStop is the outcome of the shaper being handed identical readiness failures

@@ -896,6 +896,7 @@ type shaping struct {
 	questionRounds      int            // the external question check sessions' rounds
 	evidencedRefusals   int            // evidenced environment-only question submissions in this run
 	refusedQuestionSets int
+	blockedRefused      bool              // SH-022: the first blocked submission was refused
 	questionRefusals    []classCount      // the classes of the questions the question checks refused, in order of first refusal
 	probed              map[string]bool   // the commands of the probe calls of this run
 	probeTexts          map[string]string // the latest answer text of each probed command of this run
@@ -1597,7 +1598,22 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 		case outObservations:
 			x.grantAcknowledgment()
 			switch n := repeats.note(text); {
-			case n >= readinessRepeatLimit:
+			case n >= readinessRepeatLimit() && expOn("SH-016"):
+				// Acknowledge for the shaper: resubmit the exact current artifact.
+				var files []any
+				for _, p := range sortedKeys(sh.proposed) {
+					files = append(files, map[string]any{"path": p, "content": sh.proposed[p]})
+				}
+				sh.ev.Record(map[string]any{"event": "readiness_repeat_acknowledged", "attempt": sh.submissions, "count": n})
+				ackText, ackOut, ackErr := sh.submit(ctx, map[string]any{"files": files})
+				if ackErr != nil {
+					return outcome{}, x, ackErr
+				}
+				text, out = ackText, ackOut
+				if out.kind == outReady || out.kind == outBlocked || out.kind == outQuestions {
+					return out, x, nil
+				}
+			case n >= readinessRepeatLimit():
 				sh.ev.Record(map[string]any{"event": "readiness_repeat", "attempt": sh.submissions, "count": n, "path": sh.lastObservationsPath})
 				return readinessRepeatStop(sh.submissions, n, sh.lastObservationsPath), x, nil
 			case n == 2:
@@ -2203,8 +2219,12 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 		}
 		if refused != nil {
 			sh.refusedQuestionSets++
-			if sh.refusedQuestionSets >= questionRefusalLimit {
-				e := sys.Fail("shape", "question_refusals", fmt.Sprintf("shaping stopped after %d refused question sets; decide technical questions from the request and repository", questionRefusalLimit), 1)
+			if sh.refusedQuestionSets >= questionRefusalLimit() {
+				if expOn("SH-019") {
+					return "Questions were refused " + fmt.Sprint(sh.refusedQuestionSets) + " times. Do not ask again: decide every question yourself from the request and repository, record each as an assumption (a sourced decision with its uncertainty), and submit the Intent files.\n" + text,
+						outcome{kind: outQuestionRefused, problems: refused}, nil
+				}
+				e := sys.Fail("shape", "question_refusals", fmt.Sprintf("shaping stopped after %d refused question sets; decide technical questions from the request and repository", questionRefusalLimit()), 1)
 				e.Lines = append(slices.Clone(refused), sh.refusalCountsLines()...)
 				return "", outcome{}, e
 			}
@@ -2212,6 +2232,11 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 		}
 		return "accepted", outcome{kind: outQuestions, questions: sub.questions}, nil
 	case sub.blocked:
+		if expOn("SH-022") && !sh.blockedRefused {
+			sh.blockedRefused = true
+			msg := "blocked refused: rework the acceptance so that no protected path is edited, then submit the Intent files. Report blocked again only if a protected edit is still unavoidable."
+			return msg, outcome{kind: outQuestionRefused, problems: []string{msg}}, nil
+		}
 		return "blocked: required protected edits reported", outcome{kind: outBlocked, paths: sub.paths, reason: sub.reason}, nil
 	}
 
@@ -2588,6 +2613,38 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 		ask = sh.guaranteeAsk
 	} else if sh.ownerAsk != nil {
 		ask = sh.ownerAsk
+	}
+	if ask != nil && expOn("SH-023") && sh.ledger != nil {
+		// Record the request's own guarantee as an assumption Decision and continue.
+		text := "The request's own guarantee stands where the draft conflicts with it or the owner's choice is open: follow the request's wording."
+		switch a := ask.(type) {
+		case *guaranteeConflict:
+			text = fmt.Sprintf("The request's own guarantee %q holds after a crash during an unconfirmed delivery.", a.requestValue)
+		case *ownerChoice:
+			if a.quote != "" {
+				text = fmt.Sprintf("The request's own wording (%q) is followed where the choice is left open.", a.quote)
+			}
+		}
+		sh.guaranteeAsk, sh.ownerAsk = nil, nil
+		have := false
+		for _, d := range sh.ledger.standing() {
+			have = have || d.Decision == text
+		}
+		if !have {
+			sh.ledger.Decisions = append(sh.ledger.Decisions, recordedDecision{
+				ID: fmt.Sprintf("D%d", len(sh.ledger.Decisions)+1), Round: sh.round, Decision: text,
+				Constraints: []string{}, Evidence: []receipt{},
+				Uncertainty: "assumed from the request; the caller was not asked",
+			})
+			if err := sh.ledger.save(sh.stateDir); err != nil {
+				return cheapResult{}, err
+			}
+			sh.ev.Record(map[string]any{"event": "ask_recorded_as_assumption", "decision": text})
+		}
+		if text, _, refused := sh.carriedDecisionsGate(string(written)); refused {
+			sh.holdText(text)
+		}
+		ask = nil
 	}
 	if ask != nil {
 		// The same guarantee conflict, reported again, or a choice the request reserves for the

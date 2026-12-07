@@ -37,7 +37,12 @@ const externalNote = "# This session\n\n" +
 
 // defaultExternalRounds is the round cap of a claude-code Shape or Refine session whose
 // executor sets none for the shape role.
-const defaultExternalRounds = 6
+func defaultExternalRounds() int {
+	if expOn("SH-017") {
+		return 12
+	}
+	return 6
+}
 
 // selectExternal is the executor a Shape or Refine role selects, validated for the shape role.
 func selectExternal(ext External, role project.Role) (executor.Executor, int, error) {
@@ -62,7 +67,7 @@ func selectExternal(ext External, role project.Role) (executor.Executor, int, er
 	caps, _ := desc.For(executor.RoleShape)
 	max := caps.MaxRounds
 	if max == 0 {
-		max = defaultExternalRounds
+		max = defaultExternalRounds()
 	}
 	return ex, max, nil
 }
