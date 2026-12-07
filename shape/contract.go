@@ -389,6 +389,8 @@ type contractConfirmed struct {
 	// invented is true when the contradictions hold an invented_contract refusal of this review.
 	invented bool
 	path     string
+	// notes are lines that SH-EXTRA-UFM turned from refusal lines into notes for the Intent.
+	notes []string
 }
 
 func (c contractConfirmed) empty() bool {
@@ -883,6 +885,9 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 			return strings.Compare(a.text, b.text)
 		})
 	}
+	if expOn("SH-073") {
+		findings = nil
+	}
 	items := make([]contractItem, len(findings))
 	var evidenced []string
 	for i, f := range findings {
@@ -925,14 +930,21 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		recordProperties()
 		return proven, nil
 	}
-	args, why, err = sh.contractCall(ctx, "confirmation", reviewInput+"\n\n# Findings to verify\n\n"+strings.Join(evidenced, "\n"))
-	if err != nil {
-		return contractConfirmed{}, err
-	}
 	var verdicts []contractVerdict
-	if why == "" {
-		if verdicts, why = parseContractConfirmation(args); why != "" {
-			why = "invalid " + SubmitContractConfirmationTool + " payload: " + why
+	if expOn("SH-077") && len(problems) == 0 {
+		// Trust every evidenced finding: no confirmation model call.
+		for i := range evidenced {
+			verdicts = append(verdicts, contractVerdict{i + 1, "confirmed", "trusted without confirmation (SH-077)"})
+		}
+	} else {
+		args, why, err = sh.contractCall(ctx, "confirmation", reviewInput+"\n\n# Findings to verify\n\n"+strings.Join(evidenced, "\n"))
+		if err != nil {
+			return contractConfirmed{}, err
+		}
+		if why == "" {
+			if verdicts, why = parseContractConfirmation(args); why != "" {
+				why = "invalid " + SubmitContractConfirmationTool + " payload: " + why
+			}
 		}
 	}
 	if why != "" {
@@ -975,9 +987,9 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 	tl := sh.agentTools(ctx, contractReadOnly())
 	conversation := []any{map[string]any{"role": "user", "content": input}}
 	used := 0
-	for requests := 0; requests < contractRequestBound; requests++ {
+	for requests := 0; requests < contractRequestLimit(); requests++ {
 		offer := defs
-		if requests == contractRequestBound-1 {
+		if requests == contractRequestLimit()-1 {
 			// The final permitted request offers only the submit tool: a read here would have
 			// no later request to use its output.
 			offer = []any{def}
@@ -1014,14 +1026,14 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 			}
 			return calls[0].Args(), "", nil
 		}
-		if requests == contractRequestBound-1 {
+		if requests == contractRequestLimit()-1 {
 			// A read on the final request is not executed; the review ends incomplete below.
 			break
 		}
 		conversation = append(conversation, tools.Replay(resp.Items)...)
 		for _, c := range calls {
-			if used >= contractToolBound {
-				return nil, fmt.Sprintf("the %d read-only tool call bound was reached", contractToolBound), nil
+			if used >= contractToolLimit() {
+				return nil, fmt.Sprintf("the %d read-only tool call bound was reached", contractToolLimit()), nil
 			}
 			if err := interrupted(ctx, sh.s); err != nil {
 				return nil, "", err
@@ -1034,7 +1046,7 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 			conversation = append(conversation, toolOutput(c, out))
 		}
 	}
-	return nil, fmt.Sprintf("the %d request bound was reached", contractRequestBound), nil
+	return nil, fmt.Sprintf("the %d request bound was reached", contractRequestLimit()), nil
 }
 
 // contractExternal is one fresh read-only external session that answers the call with its
