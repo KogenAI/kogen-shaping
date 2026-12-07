@@ -35,9 +35,9 @@ func TestRequestFindingsOutcomes(t *testing.T) {
 		{"notes after the list", request("1. A.", "2. B.", "3. C.", "", "Notes for item 1. Check: x. Outcome: a is 1.", "", "Notes for item 2. Outcome: b is 2."), []string{
 			"scenario 1 (request line 4) states no observable outcome",
 			"scenario 2 (request line 5) states no observable outcome",
-			"request lines 8-10 were read as part of scenario 3 (request line 6): text after a blank line is not part of a numbered item; put it under its own heading, or on the item's own line",
+			"scenario 3 (request line 6) states no observable outcome",
 		}},
-		{"one line after the list", request("1. A. Outcome: x is 1.", "", "All scenarios run offline."), []string{"request line 6 was read as part of scenario 1 (request line 4)"}},
+		{"one line after the list is a note, not part of the item", request("1. A. Outcome: x is 1.", "", "All scenarios run offline."), nil},
 		{"long name", request("1. " + strings.Repeat("word ", 50) + "Outcome: x is 1."), []string{"scenario 1 (request line 4) has a 249-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading"}},
 		{"name at the limit", request("1. " + strings.Repeat("a", 200) + ". Outcome: x is 1."), nil},
 		{"details under their own heading", request("1. Name one. Outcome: a is 1.", "2. Name two. Outcome: b is 2.", "", "## Check details", "", "For scenario 1: "+strings.Repeat("detail ", 40)+"Outcome: a is 1."), nil},
@@ -152,5 +152,67 @@ func TestRequestFindingsUnlandedPrerequisite(t *testing.T) {
 	}
 	if got := requestFindings(t.TempDir(), "Depends-on: product-index"+body); len(got) != 0 {
 		t.Errorf("a checkout without history: findings %q, want none", got)
+	}
+}
+
+func TestRequestParagraphAfterBlankLineEndsTheList(t *testing.T) {
+	root := t.TempDir()
+	req := func(body string) string { return "Fix it.\n\n## Acceptance\n" + body }
+	note := "Revised on 5 Dec 2026: the request expected candidate/no_progress, which no kogen-build version reports.\n"
+
+	// (a) the kogen-f4f2b832-r3-shape acceptance text.
+	f4 := req("\n1. Identical red passes from the external executor end the Build. Outcome: `kogen intent build` exits with code 1 and its stdout contains `candidate/executor_round_limit`, and the scenario passes in the model-free acceptance run.\n\n" + note)
+	if got := requestFindings(root, f4); len(got) != 0 {
+		t.Errorf("f4f2b832 text refused: %q", got)
+	}
+	sc := requestScenarios(f4)
+	if len(sc) != 1 || strings.Contains(sc[0].text, "Revised") || strings.Contains(sc[0].outcome, "Revised") || !strings.HasSuffix(sc[0].outcome, "acceptance run.") {
+		t.Errorf("note read into the scenario: %+v", sc)
+	}
+
+	// (b) an indented continuation after a blank line is still part of the item.
+	for _, indent := range []string{"   ", "\t"} {
+		sc = requestScenarios(req("1. A.\n\n" + indent + "Outcome: x is 1.\n"))
+		if got := requestFindings(root, req("1. A.\n\n"+indent+"Outcome: x is 1.\n")); len(got) != 0 || len(sc) != 1 || sc[0].outcome != "x is 1." {
+			t.Errorf("indent %q: findings %q, scenarios %+v", indent, got, sc)
+		}
+	}
+
+	// (c) a note after the list is not read into the last item, and later items still start scenarios.
+	base := "1. A. Outcome: x is 1.\n2. B. Outcome: y is 2.\n"
+	without := requestScenarios(req(base))
+	with := requestScenarios(req(base + "\n" + note))
+	if len(with) != 2 || with[1].text != without[1].text || with[1].outcome != without[1].outcome {
+		t.Errorf("note changed the last scenario: %+v vs %+v", with, without)
+	}
+	later := requestScenarios(req("1. A. Outcome: x is 1.\n\n" + note + "\n2. B. Outcome: y is 2.\n"))
+	if len(later) != 2 || later[0].outcome != "x is 1." || later[1].outcome != "y is 2." {
+		t.Errorf("item after a note: %+v", later)
+	}
+
+	// (d) a scenario with no outcome is still refused.
+	got := requestFindings(root, req("1. A.\n\n"+note))
+	want := "scenario 1 (request line 4) states no observable outcome: add \"Outcome:\" followed by what a user can observe"
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("findings %q, want %q", got, want)
+	}
+
+	// Without a blank line the text is a lazy continuation and is appended.
+	sc = requestScenarios(req("1. A.\nOutcome: x is 1.\n"))
+	if len(sc) != 1 || sc[0].outcome != "x is 1." {
+		t.Errorf("lazy continuation: %+v", sc)
+	}
+}
+
+// An unindented line right after an indented continuation (no blank line between) is a lazy
+// continuation of that paragraph, so it stays in the item, as Markdown reads it.
+func TestRequestLazyLineAfterIndentedContinuation(t *testing.T) {
+	request := "## Acceptance\n\n1. Totals. Outcome: the report prints the total.\n\n   It also prints the count\nof skipped rows.\n"
+	sc := requestScenarios(request)
+	if len(sc) != 1 || !strings.Contains(sc[0].text, "of skipped rows.") {
+		t.Fatalf("lazy line after an indented continuation left the item: %+v", sc)
+	}
+	if f := requestFindings(t.TempDir(), request); len(f) != 0 {
+		t.Fatalf("findings: %v", f)
 	}
 }

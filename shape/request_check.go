@@ -19,18 +19,18 @@ import (
 
 // The request check is the model-free first step of a new `kogen intent shape`: it reads the
 // request text and the checkout, and spends no provider request, shaper round or Kogen check.
-// It has six findings, each with one treatment:
+// It has five findings, each with one treatment:
 //
 //   - the request names a protected file as something to edit: the demand is removed, a line says
 //     the change must not touch the file, and the repaired text replaces the request;
-//   - two scenarios have the same observable outcome, a scenario has no observable outcome, text
-//     after a blank line was read as part of a scenario, a scenario name is longer than
-//     requestNameLimit characters, or a `Depends-on:` line names an Intent no commit of
-//     HEAD carries as `Kogen-Intent:`: the request is refused, naming the request line of each
-//     scenario.
+//   - two scenarios have the same observable outcome, a scenario has no observable outcome, a
+//     scenario name is longer than requestNameLimit characters, or a `Depends-on:` line names an
+//     Intent no commit of HEAD carries as `Kogen-Intent:`: the request is refused, naming the
+//     request line of each scenario.
 //
 // Scenarios are the numbered items under an `## Acceptance` heading, each stating its observable
-// outcome after `Outcome:`; the text before `Outcome:` is the scenario's name, which
+// outcome after `Outcome:`; a paragraph after the list is a note, not part of the last scenario
+// (see requestScenarios); the text before `Outcome:` is the scenario's name, which
 // acceptance.feature must declare exactly (explicitBoundaryProblems). Referenced paths are
 // backticked tokens with a `/` or a file extension, except a qualified identifier such as
 // `executor.Input`; they are used only to find protected files. Whether a referenced path
@@ -77,9 +77,6 @@ type requestScenario struct {
 	text    string
 	name    string // the text before `Outcome:`
 	outcome string
-	// detached are the first and last request lines read into the item after a blank line, or
-	// zero: a separate paragraph after the list, which is not part of the item.
-	detached [2]int
 }
 
 // at names the scenario and its request line in a finding.
@@ -88,9 +85,13 @@ func (sc requestScenario) at() string {
 }
 
 // requestScenarios reads the numbered items under the `Acceptance` heading, up to the next heading.
+// Text is attached to the previous item as Markdown does: a line with no blank line before it
+// continues the item, and so does an indented line (a tab or three spaces) after a blank line. An
+// unindented line after a blank line is a paragraph that ends the item and the list; it belongs to
+// no scenario until the next numbered item.
 func requestScenarios(request string) []requestScenario {
 	var out []requestScenario
-	inAcceptance, blank := false, false
+	inAcceptance, blank, ended := false, false, false
 	for i, line := range strings.Split(request, "\n") {
 		if m := requestHeadingRe.FindStringSubmatch(line); m != nil {
 			inAcceptance = strings.EqualFold(strings.TrimSpace(m[1]), "acceptance")
@@ -101,18 +102,16 @@ func requestScenarios(request string) []requestScenario {
 		}
 		if m := requestItemRe.FindStringSubmatch(line); m != nil {
 			out = append(out, requestScenario{number: m[1], line: i + 1, text: m[2]})
-			blank = false
+			blank, ended = false, false
 		} else if strings.TrimSpace(line) == "" {
 			blank = true
-		} else if len(out) > 0 {
-			sc := &out[len(out)-1]
-			sc.text += " " + strings.TrimSpace(line)
-			if blank && sc.detached[0] == 0 {
-				sc.detached[0] = i + 1
+		} else if blank && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "   ") {
+			ended, blank = true, false
+		} else {
+			if len(out) > 0 && !ended {
+				out[len(out)-1].text += " " + strings.TrimSpace(line)
 			}
-			if sc.detached[0] != 0 {
-				sc.detached[1] = i + 1
-			}
+			blank = false
 		}
 	}
 	for i := range out {
@@ -233,13 +232,6 @@ func requestFindings(root, request string) []string {
 	scenarios := requestScenarios(request)
 	first := map[string]requestScenario{}
 	for _, sc := range scenarios {
-		if from, to := sc.detached[0], sc.detached[1]; from != 0 {
-			span := fmt.Sprintf("lines %d-%d were", from, to)
-			if from == to {
-				span = fmt.Sprintf("line %d was", from)
-			}
-			lines = append(lines, fmt.Sprintf("request %s read as part of scenario %s: text after a blank line is not part of a numbered item; put it under its own heading, or on the item's own line", span, sc.at()))
-		}
 		if n := utf8.RuneCountInString(sc.name); n > requestNameLimit {
 			lines = append(lines, fmt.Sprintf("scenario %s has a %d-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading", sc.at(), n))
 		}
