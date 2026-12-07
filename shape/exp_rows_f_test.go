@@ -28,7 +28,6 @@ func TestExpSH027ContractToolBound(t *testing.T) {
 	}
 }
 
-
 func expWrongs(n int) *controlsFile { return &controlsFile{wrong: make([]controlsImpl, n)} }
 
 func TestExpSH028ControlsMaxRunsFour(t *testing.T) {
