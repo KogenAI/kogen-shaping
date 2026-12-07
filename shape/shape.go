@@ -199,7 +199,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	var ledger *decisionLedger
 	if st == nil {
 		// The request check runs before anything is removed, set up or asked of a model.
-		request, err := checkRequest(s, root, cfg, in.Request)
+		request, requestNotes, err := checkRequestNotes(s, root, cfg, in.Request)
 		if err != nil {
 			return 0, err
 		}
@@ -233,7 +233,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		}
 		st = &state{Request: request, RequestRevision: in.RequestRevision, SourcePath: sourcePath, Rounds: []map[string]any{}, Origin: map[string]any{
 			"head": origin.Head, "tree": origin.Tree, "configuration": origin.Configuration,
-		}}
+		}, requestNotes: requestNotes}
 	} else {
 		ledger = &decisionLedger{}
 		if err := st.answerPending(in.Request); err != nil {
@@ -392,6 +392,7 @@ type state struct {
 	Rounds          []map[string]any
 	Transcript      []any
 	Checkpoint      *questionCheckpoint
+	requestNotes    []string // SH-037: request check findings passed to the shaper as notes; not persisted
 }
 
 func (st *state) toMap() map[string]any {
@@ -2274,7 +2275,7 @@ func (sh *shaping) acceptFiles(ctx context.Context, submitted []proposedFile) (s
 		}
 	}
 	intent, _, err := project.CheckIntent(sh.root, sh.slug, sh.overlay())
-	if err != nil && (titleOnlyLint(err) || sh.retry.total >= 2*submissionRetryLimit-1 ||
+	if err != nil && (expOn("SH-036") || titleOnlyLint(err) || sh.retry.total >= 2*submissionRetryLimit-1 ||
 		(sh.retry.gate == "intent" && sh.priorInvalid >= submissionRetryLimit-1) || submissionRetryLimit == 1) {
 		if e, ok := sys.AsError(err); ok && e.Reason == "lint" && slices.ContainsFunc(e.Lines, func(line string) bool { return strings.HasPrefix(line, "title:") }) {
 			p := project.IntentMDPath(sh.slug)
@@ -2382,9 +2383,17 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	if err := sh.fixAttempt(ctx, files); err != nil {
 		return "", outcome{}, err
 	}
-	problems, err := boundaryProblemsAt(sh.root, sh.slug, sh.request)
-	if err != nil {
-		return "", outcome{}, err
+	var problems []string
+	if !expOn("SH-040") {
+		var err error
+		if problems, err = boundaryProblemsAt(sh.root, sh.slug, sh.request); err != nil {
+			return "", outcome{}, err
+		}
+		if expOn("SH-041") && len(problems) > 0 {
+			if problems, err = sh.softenBoundary(problems); err != nil {
+				return "", outcome{}, err
+			}
+		}
 	}
 	if len(problems) > 0 {
 		sh.contractLines = problems

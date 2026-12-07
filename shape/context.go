@@ -466,6 +466,9 @@ func contextBlocks(p promptInput) ([]any, error) {
 		}
 		b.WriteString("\n")
 	}
+	if len(p.state.requestNotes) > 0 {
+		b.WriteString("Notes from the request check (advisory, not refused):\n- " + strings.Join(p.state.requestNotes, "\n- ") + "\n\n")
+	}
 	if p.evidence != nil {
 		line, err := p.evidence.contextLine()
 		if err != nil {

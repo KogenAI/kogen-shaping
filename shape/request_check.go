@@ -253,7 +253,9 @@ func requestFindings(root, request string) []string {
 			lines = append(lines, fmt.Sprintf("scenario %s has a %d-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading", sc.at(), n))
 		}
 		if sc.outcome == "" {
-			lines = append(lines, fmt.Sprintf("scenario %s states no observable outcome: add \"Outcome:\" followed by what a user can observe", sc.at()))
+			if !expOn("SH-039") {
+				lines = append(lines, fmt.Sprintf("scenario %s states no observable outcome: add \"Outcome:\" followed by what a user can observe", sc.at()))
+			}
 			continue
 		}
 		if sc.implicit {
@@ -318,14 +320,28 @@ func unlandedPrerequisites(root, request string) []string {
 // with, and prints the repair it made; a refusal is request/needs_rewrite, returned before any
 // provider request.
 func checkRequest(s *sys.Session, root string, cfg *project.Config, request string) (string, error) {
+	request, _, err := checkRequestNotes(s, root, cfg, request)
+	return request, err
+}
+
+// checkRequestNotes is checkRequest that can also return the refusing findings as notes for the
+// shaper (SH-037) instead of refusing, or skip the check entirely (SH-038).
+func checkRequestNotes(s *sys.Session, root string, cfg *project.Config, request string) (string, []string, error) {
+	if expOn("SH-038") {
+		return request, nil, nil
+	}
+	var notes []string
 	if lines := requestFindings(root, request); len(lines) > 0 {
-		e := sys.Fail("request", "needs_rewrite", "rewrite the request before Shape spends a model call", 1)
-		e.Lines = lines
-		return "", e
+		if !expOn("SH-037") {
+			e := sys.Fail("request", "needs_rewrite", "rewrite the request before Shape spends a model call", 1)
+			e.Lines = lines
+			return "", nil, e
+		}
+		notes = lines
 	}
 	protected, err := project.Protected(root, cfg)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	repaired, files := repairProtectedDemands(request, protected)
 	if len(files) > 0 {
@@ -336,7 +352,7 @@ func checkRequest(s *sys.Session, root string, cfg *project.Config, request stri
 		s.Progress("request repaired: removed the instruction to edit " + strings.Join(quoted, ", ") +
 			", which is protected, and added a line saying the change must not touch it")
 	}
-	return repaired, nil
+	return repaired, notes, nil
 }
 
 // requestScenarioNames are the scenario names the request declares: each numbered acceptance item

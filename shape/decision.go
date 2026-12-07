@@ -360,6 +360,10 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 		}
 		marked := it.verdict == "unsupported" && markedStatement(intent, it.statement)
 		overrides := it.verdict == "overrides"
+		if overrides && expOn("SH-057") {
+			expDecisionSoften(intent, it, locked, events[i].(map[string]any), &marks, &notes)
+			continue
+		}
 		if overrides {
 			// An assumption or evidence marker is no way out: the request itself is in the way.
 			refused++
@@ -401,6 +405,10 @@ func decisionResolveRepeated(items []decisionItem, request, intent string, locke
 		if it.verdict == "unsupported" && supported && !keepRefused && !paraphrasedConflict && evidenceRe.MatchString(it.statement) {
 			events[i].(map[string]any)["advisory"] = true
 			notes = append(notes, "Decision check (advisory, not refused): "+strings.TrimSpace(it.statement)+" | "+it.why)
+			continue
+		}
+		if it.verdict == "contradicts" && expOn("SH-057") {
+			expDecisionSoften(intent, it, locked, events[i].(map[string]any), &marks, &notes)
 			continue
 		}
 		uncertifiedConflict := marked && paraphrasedConflict
