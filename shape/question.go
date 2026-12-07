@@ -327,7 +327,12 @@ func numberedLines(text string) string {
 }
 
 // Refused questions have their own finite budget; they do not spend package retries.
-const questionRefusalLimit = 8
+func questionRefusalLimit() int {
+	if expOn("SH-018") {
+		return 16
+	}
+	return 8
+}
 
 // classCount is a question class and the number of questions refused in it.
 type classCount struct {
@@ -422,6 +427,10 @@ func (sh *shaping) questionGate(ctx context.Context, questions []map[string]any)
 	if evidenced {
 		sh.evidencedRefusals++
 		if sh.evidencedRefusals >= 2 {
+			if expOn("SH-020") {
+				note := "\nnote: the environment cannot provide this. Record the environment limit as an assumption (a sourced decision with its uncertainty) and continue shaping without asking."
+				return strings.Join(append([]string{fmt.Sprintf(questionHeadline, len(refused), len(items))}, refused...), "\n") + note, refused, nil
+			}
 			e := sys.Fail("environment", "shape_environment", "shaping cannot go on without something only your environment can provide; nothing was asked or published", 3)
 			for i, q := range questions {
 				e.Lines = append(e.Lines, "- "+textOf(q["question"]), "  blocks: "+items[i].why, "  evidence: "+strings.Join(shown[i], "; "))

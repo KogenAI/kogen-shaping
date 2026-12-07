@@ -136,6 +136,14 @@ func probeDefinition(capture bool) map[string]any {
 }
 
 func submitDef() map[string]any {
+	d := submitDefWithQuestions()
+	if expOn("SH-021") {
+		delete(d["parameters"].(map[string]any)["properties"].(map[string]any), "questions")
+	}
+	return d
+}
+
+func submitDefWithQuestions() map[string]any {
 	return map[string]any{
 		"type":   "function",
 		"name":   SubmitTool,
