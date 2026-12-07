@@ -28,8 +28,6 @@ func TestExpSH027ContractToolBound(t *testing.T) {
 	}
 }
 
-// expSerial keeps the fixture from calling t.Parallel, which t.Setenv forbids.
-func expSerial(t *testing.T) { parallelTests.Store(t.Name(), true) }
 
 func expWrongs(n int) *controlsFile { return &controlsFile{wrong: make([]controlsImpl, n)} }
 
