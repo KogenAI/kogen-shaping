@@ -892,7 +892,7 @@ type refineOutcome struct {
 
 func (r *refine) countRefusal(out refineOutcome) bool {
 	if r.retry.limit == 0 {
-		r.retry.limit = submissionRetryLimit
+		r.retry.limit = submissionRetryLimit()
 	}
 	gate := out.gate
 	if gate == "" {
@@ -950,7 +950,7 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 			return nil, nil, refineConstraint(out.reason)
 		case refineInvalid:
 			if r.countRefusal(out) {
-				e := sys.Fail("shape", "refinement_invalid", fmt.Sprintf("no valid ready correction after %d submissions; the original draft is preserved", submissionRetryLimit), 1)
+				e := sys.Fail("shape", "refinement_invalid", fmt.Sprintf("no valid ready correction after %d submissions; the original draft is preserved", submissionRetryLimit()), 1)
 				e.Lines = strings.Split(out.diagnostic, "\n")
 				return nil, nil, e
 			}
@@ -1105,7 +1105,7 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 			r.ev.NextAttempt()
 			if r.countRefusal(result) {
 				e := sys.Fail("shape", "refinement_invalid",
-					fmt.Sprintf("no valid ready correction after %d submissions; the original draft is preserved", submissionRetryLimit), 1)
+					fmt.Sprintf("no valid ready correction after %d submissions; the original draft is preserved", submissionRetryLimit()), 1)
 				e.Lines = strings.Split(result.diagnostic, "\n")
 				return nil, nil, usage, e
 			}
@@ -1114,7 +1114,7 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 			r.ev.NextAttempt()
 			if turns.exhausted() {
 				return nil, nil, usage, sys.Fail("shape", "refinement_invalid",
-					fmt.Sprintf("the refiner answered without calling any tool %d times (no-tool limit); no correction was submitted and the original draft is preserved", noToolLimit), 1)
+					fmt.Sprintf("the refiner answered without calling any tool %d times (no-tool limit); no correction was submitted and the original draft is preserved", noToolLimit()), 1)
 			}
 			input = append(input, map[string]any{"role": "user", "content": turns.reminder})
 		}

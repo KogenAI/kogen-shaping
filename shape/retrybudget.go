@@ -26,6 +26,9 @@ func (b *retryBudget) refuse(gate string) bool {
 // previous one is still there: fixing some problems is progress, whichever gate comes first.
 func (b *retryBudget) refuseSet(set []gateProblems) bool {
 	repeat := b.total > 0 && len(set) > 0 && set[0].gate == b.gate
+	if repeat && expOn("SH-006") {
+		repeat = firstProblem(set) == firstProblem(b.last)
+	}
 	if b.total > 0 && (len(set) > 1 || len(b.last) > 1) {
 		repeat = stillRefused(b.last, set)
 	}
@@ -39,7 +42,7 @@ func (b *retryBudget) refuseSet(set []gateProblems) bool {
 	}
 	b.last = set
 	b.total++
-	return b.consecutive >= b.limit || b.total >= 2*b.limit
+	return b.consecutive >= b.limit || (!expOn("SH-005") && b.total >= 2*b.limit)
 }
 
 // stillRefused is whether every gate of previous refuses again with at least all its problems.
@@ -67,7 +70,7 @@ const referenceUnrepairedLine = "reference and test were not repaired in the ext
 // whatever was refused before: the shaper gets an extra round. A later one (again true) is counted
 // as any refusal and ends the shaping.
 func (b *retryBudget) refuseReference(set []gateProblems, again bool) bool {
-	if again {
+	if again && !expOn("SH-007") {
 		b.refuseSet(set)
 		return true
 	}

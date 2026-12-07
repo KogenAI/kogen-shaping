@@ -8,9 +8,9 @@ import (
 // A first reference failure is no repeated failure and never ends the shaping, whatever was
 // refused before; a second one ends it.
 func TestRetryBudgetReferenceFailureGetsOneExtraRound(t *testing.T) {
-	b := retryBudget{limit: submissionRetryLimit}
+	b := retryBudget{limit: submissionRetryLimit()}
 	set := []gateProblems{{gate: contractGate, problems: []string{"a"}}}
-	for i := 0; i < 2*submissionRetryLimit-1; i++ {
+	for i := 0; i < 2*submissionRetryLimit()-1; i++ {
 		b.refuse("readiness")
 	}
 	if b.refuseReference(set, false) {

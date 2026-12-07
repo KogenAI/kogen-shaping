@@ -9,11 +9,6 @@ import (
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
-// noToolLimit is the finite protection against repeated prose: a native shaping conversation
-// stops at this many tool-free answers since submission (Refine retains its
-// cumulative bound). It is separate from the invalid-submission budget.
-const noToolLimit = 3
-
 // Reminders for a tool-free answer. They are sent after every such answer, whether or not the
 // route can also require a tool call at API level.
 const (
@@ -53,7 +48,7 @@ func (t *turnCounter) answered(calls int) bool {
 func (t *turnCounter) recover() { t.forced = false }
 
 // exhausted reports whether the no-tool ceiling is reached.
-func (t *turnCounter) exhausted() bool { return t.noTool >= noToolLimit }
+func (t *turnCounter) exhausted() bool { return t.noTool >= noToolLimit() }
 
 // apply requires a tool call when a forced inference is pending and the
 // route can force a tool. Without support the request keeps the existing reminder only.
@@ -149,15 +144,15 @@ func noToolStop(last lastSubmission, answer string) outcome {
 	var detail string
 	switch last.kind {
 	case outInvalid:
-		detail = fmt.Sprintf("the shaper answered without calling any tool %d consecutive times (no-tool limit); its last submission (attempt %d) was refused at gate %s", noToolLimit, last.attempt, last.gate)
+		detail = fmt.Sprintf("the shaper answered without calling any tool %d consecutive times (no-tool limit); its last submission (attempt %d) was refused at gate %s", noToolLimit(), last.attempt, last.gate)
 		lines = append(lines, fmt.Sprintf("last refusal (attempt %d, gate %s):", last.attempt, last.gate))
 		lines = append(lines, last.problems...)
 		lines = append(lines, last.earliest...)
 	case outObservations:
-		detail = fmt.Sprintf("the shaper answered without calling any tool %d consecutive times (no-tool limit); its last submission (attempt %d) returned readiness failures that were not acknowledged", noToolLimit, last.attempt)
+		detail = fmt.Sprintf("the shaper answered without calling any tool %d consecutive times (no-tool limit); its last submission (attempt %d) returned readiness failures that were not acknowledged", noToolLimit(), last.attempt)
 		lines = append(lines, fmt.Sprintf("last submission (attempt %d): readiness failures returned for acknowledgment, see %s", last.attempt, last.path))
 	default:
-		detail = fmt.Sprintf("the shaper answered without calling any tool %d consecutive times (no-tool limit); no submission was made", noToolLimit)
+		detail = fmt.Sprintf("the shaper answered without calling any tool %d consecutive times (no-tool limit); no submission was made", noToolLimit())
 	}
 	first, _, _ := strings.Cut(answer, "\n")
 	if first == "" {

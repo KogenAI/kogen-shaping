@@ -1158,7 +1158,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	switch res.kind {
 	case outInvalid:
 		if sh.incomplete {
-			e := sys.Fail("shape", "incomplete_package", fmt.Sprintf("blocked: the shaper could not complete the package within %d attempts", submissionRetryLimit), 1)
+			e := sys.Fail("shape", "incomplete_package", fmt.Sprintf("blocked: the shaper could not complete the package within %d attempts", submissionRetryLimit()), 1)
 			gap := sh.incompleteRefusal
 			problems := sh.declaredGaps(sh.proposed)
 			if gap.gate == "validation" {
@@ -1192,7 +1192,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 			}
 			return 0, diagnostic
 		}
-		e := sys.Fail("shape", "invalid_output", fmt.Sprintf("the shaper's output was not a valid Intent after %d attempts", submissionRetryLimit), 1)
+		e := sys.Fail("shape", "invalid_output", fmt.Sprintf("the shaper's output was not a valid Intent after %d attempts", submissionRetryLimit()), 1)
 		e.Lines = append(append(slices.Clone(res.problems), sh.earliestLines()...), sh.refusalCountsLines()...)
 		if sh.referenceStop {
 			e.Lines = append(e.Lines, referenceUnrepairedLine)
@@ -1323,11 +1323,14 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 	noToolStreak := 0
 	var last lastSubmission
 	var lastAnswer string
+	first, restarted, extraRequest := input[0], false, false
 	for {
 		if sh.sinceStart() >= wallCeiling {
 			return ceilingStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), usage, nil
 		}
-		if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
+		if budgetSpent(sh.budgetValue(), sh.chargedTime()) && expOn("SH-011") && !extraRequest && last.kind == outInvalid {
+			extraRequest = true
+		} else if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
 			return budgetStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.chargedTime(), sh.requests, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), usage, nil
 		}
 		sh.s.Progress(fmt.Sprintf("kogen: shaping (request %d, %d s)", sh.requests+1, sh.elapsed()))
@@ -1498,7 +1501,23 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 		case result.kind == outInvalid:
 			turns.invalid++
 			if sh.retryStopped {
-				return result, usage, nil
+				switch {
+				case expOn("SH-010") && !restarted:
+					restarted = true
+					sh.restartRetry()
+					input = sh.freshSeed(first)
+					sh.window = newShapeWindow(sh.root, sh.slug, input[:1])
+					sinceSubmit, noToolStreak = 0, 0
+					last = lastSubmission{kind: outInvalid, attempt: sh.submissions, gate: sh.lastGate, problems: sh.lastRefusal, earliest: sh.earliestLines()}
+					sh.ev.NextAttempt()
+					continue
+				case expOn("SH-008") && !restarted:
+					restarted = true
+					sh.restartRetry()
+					input = append(input, map[string]any{"role": "user", "content": changeApproachNote})
+				default:
+					return result, usage, nil
+				}
 			}
 			sinceSubmit = 0
 			last = lastSubmission{kind: outInvalid, attempt: sh.submissions, gate: sh.lastGate, problems: sh.lastRefusal,
@@ -1515,6 +1534,10 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 			return result, usage, nil
 		case toolFree:
 			if shapeAnswerLimit(sinceSubmit) {
+				if expOn("SH-014") {
+					input = append(input, map[string]any{"role": "user", "content": demandSubmitMessage(last)})
+					continue
+				}
 				return noToolStop(last, lastAnswer), usage, nil
 			}
 			sh.ev.NextAttempt()
@@ -1558,11 +1581,14 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 	feedbackText := ""
 	var last lastSubmission
 	repeats := readinessRepeats{}
+	extReset, extraRound := false, false
 	for {
 		if sh.sinceStart() >= wallCeiling {
 			return ceilingStop(sh.budgetValue(), last, "", 0, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil
 		}
-		if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
+		if budgetSpent(sh.budgetValue(), sh.chargedTime()) && expOn("SH-012") && !extraRound && last.kind == outInvalid {
+			extraRound = true
+		} else if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
 			return budgetStop(sh.budgetValue(), last, "", 0, sh.chargedTime(), x.rounds, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil
 		}
 		if feedback != "" {
@@ -1594,7 +1620,12 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 		switch out.kind {
 		case outInvalid:
 			if sh.retryStopped {
-				return out, x, nil
+				if !expOn("SH-009") || extReset {
+					return out, x, nil
+				}
+				extReset = true
+				sh.restartRetry()
+				text += "\n\n" + sh.refusalListText()
 			}
 		case outObservations:
 			x.grantAcknowledgment()
@@ -2042,7 +2073,7 @@ func (sh *shaping) recordRefusals(held []heldRefusal) {
 	}
 	if first.gate != "question_check" {
 		if sh.retry.limit == 0 {
-			sh.retry.limit = submissionRetryLimit
+			sh.retry.limit = submissionRetryLimit()
 		}
 		set := make([]gateProblems, len(held))
 		for i, h := range held {
@@ -2050,7 +2081,7 @@ func (sh *shaping) recordRefusals(held []heldRefusal) {
 		}
 		if sh.referenceRefusal && first.gate == contractGate {
 			sh.retryStopped = sh.retry.refuseReference(set, sh.referenceSeen)
-			sh.referenceStop = sh.referenceSeen
+			sh.referenceStop = sh.referenceSeen && !expOn("SH-007")
 			sh.referenceSeen = true
 		} else {
 			sh.retryStopped = sh.retry.refuseSet(set)
@@ -2300,8 +2331,8 @@ func (sh *shaping) acceptFiles(ctx context.Context, submitted []proposedFile) (s
 		}
 	}
 	intent, _, err := project.CheckIntent(sh.root, sh.slug, sh.overlay())
-	if err != nil && (expOn("SH-036") || titleOnlyLint(err) || sh.retry.total >= 2*submissionRetryLimit-1 ||
-		(sh.retry.gate == "intent" && sh.priorInvalid >= submissionRetryLimit-1) || submissionRetryLimit == 1) {
+	if err != nil && (expOn("SH-036") || titleOnlyLint(err) || sh.retry.total >= 2*submissionRetryLimit()-1 ||
+		(sh.retry.gate == "intent" && sh.priorInvalid >= submissionRetryLimit()-1) || submissionRetryLimit() == 1) {
 		if e, ok := sys.AsError(err); ok && e.Reason == "lint" && slices.ContainsFunc(e.Lines, func(line string) bool { return strings.HasPrefix(line, "title:") }) {
 			p := project.IntentMDPath(sh.slug)
 			before := sh.proposed[p]
@@ -3408,6 +3439,3 @@ func shortenTitle(title string) string {
 	}
 	return strings.TrimRightFunc(string(r), func(c rune) bool { return unicode.IsSpace(c) || unicode.IsPunct(c) })
 }
-
-// submissionRetryLimit is the fixed budget of invalid submissions.
-const submissionRetryLimit = 3
