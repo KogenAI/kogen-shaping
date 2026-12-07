@@ -339,6 +339,26 @@ func checkRequest(s *sys.Session, root string, cfg *project.Config, request stri
 	return repaired, nil
 }
 
+// requestScenarioNames are the scenario names the request declares: each numbered acceptance item
+// with an `Outcome:` (not an implicit outcome), and each Gherkin-style Scenario line. explicitBoundaryProblems requires exactly
+// these, and the shaper is told them up front.
+func requestScenarioNames(request string) []string {
+	var names []string
+	for _, sc := range requestScenarios(request) {
+		if sc.outcome != "" && sc.name != "" && !sc.implicit {
+			names = append(names, sc.name)
+		}
+	}
+	// Explicit Gherkin-style scenario headings in the request also name boundaries.
+	nameRe := regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?scenario(?: outline)?:\s*(.+?)\s*$`)
+	for _, line := range strings.Split(request, "\n") {
+		if m := nameRe.FindStringSubmatch(line); m != nil {
+			names = append(names, m[1])
+		}
+	}
+	return names
+}
+
 // explicitBoundaryProblems compares only boundaries declared by the request with parsed declarations.
 func explicitBoundaryProblems(request, feature string) []string {
 	countRe := regexp.MustCompile(`(?i)\b(?:keep|retain|preserve|supply|provide|require|include|write|use)\s+(?:(exactly|at least)\s+)?(?:all\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:original|independent|separate|distinct|named|acceptance|required)\s+)*scenarios?\b`)
@@ -360,19 +380,7 @@ func explicitBoundaryProblems(request, feature string) []string {
 		}
 		exact = strings.EqualFold(m[1], "exactly")
 	}
-	var names []string
-	for _, sc := range requestScenarios(request) {
-		if sc.outcome != "" && sc.name != "" && !sc.implicit {
-			names = append(names, sc.name)
-		}
-	}
-	// Explicit Gherkin-style scenario headings in the request also name boundaries.
-	nameRe := regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?scenario(?: outline)?:\s*(.+?)\s*$`)
-	for _, line := range strings.Split(request, "\n") {
-		if m := nameRe.FindStringSubmatch(line); m != nil {
-			names = append(names, m[1])
-		}
-	}
+	names := requestScenarioNames(request)
 	if countMatch == nil && len(names) == 0 {
 		return nil
 	}

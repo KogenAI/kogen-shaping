@@ -459,6 +459,13 @@ func contextBlocks(p promptInput) ([]any, error) {
 
 	var b strings.Builder
 	b.WriteString("# Request\n\n" + p.state.Request + "\n\n")
+	if names := requestScenarioNames(p.state.Request); len(names) > 0 {
+		b.WriteString("acceptance.feature declares one Scenario for each of these names, copied exactly:\n")
+		for _, n := range names {
+			b.WriteString("\"" + n + "\"\n")
+		}
+		b.WriteString("\n")
+	}
 	if p.evidence != nil {
 		line, err := p.evidence.contextLine()
 		if err != nil {
