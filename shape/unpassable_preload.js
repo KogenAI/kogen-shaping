@@ -16,6 +16,7 @@ const stepsDir = process.env.KOGEN_UNPASSABLE_STEPS_DIR;
 delete process.env.KOGEN_UNPASSABLE_LOG;
 delete process.env.KOGEN_UNPASSABLE_STEPS_DIR;
 const appendFileSync = fs.appendFileSync;
+const realpathSync = fs.realpathSync, statSync = fs.statSync; // the originals, before they are wrapped
 const cwd = process.cwd();
 let realCwd = cwd;
 try { realCwd = fs.realpathSync(cwd); } catch (e) { /* the working directory is used as it is */ }
@@ -148,6 +149,19 @@ if (typeof Module.registerHooks === 'function') {
   });
 }
 
+// isTreeFile reports whether the path names an existing regular file inside the working tree.
+function isTreeFile(file) {
+  try {
+    file = toPath(file);
+    if (file instanceof Uint8Array) file = Buffer.from(file).toString();
+    if (typeof file !== 'string') return false;
+    const real = realpathSync(path.resolve(cwd, file));
+    return (real === realCwd || real.startsWith(realCwd + path.sep)) && statSync(real).isFile();
+  } catch (e) {
+    return false;
+  }
+}
+
 // Wrappers of the functions whose result is a stand-in for acceptance code (kind "result"), or
 // whose result can not be one and whose call is a use (kind "use"). Calls by other code reach
 // the original unchanged. The wrappers drop util.promisify.custom, so a promisified call ends
@@ -158,6 +172,11 @@ function wrap(owner, name, kind) {
   const label = (owner === fs ? 'fs.' : '') + name;
   const wrapper = function (...args) {
     if (byAcceptance()) {
+      if (kind === 'result' && owner === fs && name === 'readFileSync' && state.pickle === null && isTreeFile(args[0])) {
+        // A fixture the tree already holds, read while the step files load, is data no implementation
+        // produces: it is real. Whatever it is compared with in a scenario is still a stand-in.
+        return original.apply(this, args);
+      }
       if (kind === 'result') {
         let origin;
         if (owner === fs && name === 'readFileSync' && state.pickle === null) {

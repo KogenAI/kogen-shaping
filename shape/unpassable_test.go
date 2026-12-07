@@ -372,6 +372,30 @@ func TestUnpassableControlStandIns(t *testing.T) {
 	}
 }
 
+func TestUnpassableControlLoadTimeFixtureRead(t *testing.T) {
+	probes := []controlProbe{
+		{name: "fixture compared with the outside", body: "assert.strictEqual(require('../../calc').add(1, 1), FIXTURE.n);", standIn: true, status: "FAILED"},
+		{name: "outside file used", body: "OUTSIDE.length;", standIn: true, status: "FAILED"},
+		{name: "fixture alone", body: "assert.strictEqual(FIXTURE.n, 2);", status: "PASSED"},
+	}
+	header := "const FIXTURE = JSON.parse(fs.readFileSync('fixture.json', 'utf8'));\nconst OUTSIDE = fs.readFileSync('/etc/hosts');\n"
+	_, sh, ready, lines := unpassableFixture(t, header, probes, map[string]string{"fixture.json": "{\"n\": 2}\n"})
+	run, reason, err := sh.unpassableControl(context.Background(), ready)
+	if err != nil || reason != "" {
+		t.Fatalf("a step file that parses a tracked fixture while loading must not skip the control: reason %q, err %v", reason, err)
+	}
+	for _, p := range probes {
+		c := run.caseAt(lines[p.name])
+		if c == nil || len(c.steps) != 1 {
+			t.Errorf("%s: no control scenario at line %d", p.name, lines[p.name])
+			continue
+		}
+		if st := c.steps[0]; st.status != p.status || st.standIn != p.standIn {
+			t.Errorf("%s: status %s, stand-in used %v, detail %q; want %s, %v", p.name, st.status, st.standIn, st.detail, p.status, p.standIn)
+		}
+	}
+}
+
 func TestUnpassableControlUsesConfiguredStepFolder(t *testing.T) {
 	const folder = "test/intents/steps"
 	const stepPath = folder + "/is_even_steps.js"
