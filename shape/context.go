@@ -466,9 +466,6 @@ func contextBlocks(p promptInput) ([]any, error) {
 		}
 		b.WriteString("\n")
 	}
-	if notes := requestScenarioNotes(p.state.Request); len(notes) > 0 {
-		b.WriteString(strings.Join(notes, "\n") + "\n\n")
-	}
 	if p.evidence != nil {
 		line, err := p.evidence.contextLine()
 		if err != nil {

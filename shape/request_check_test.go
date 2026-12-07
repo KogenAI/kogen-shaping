@@ -30,14 +30,16 @@ func TestRequestFindingsOutcomes(t *testing.T) {
 		{"clean", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: is_even(3) returns false."), nil},
 		{"same words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: is_even(4) returns true."), []string{"scenarios 1 (request line 4) and 2 (request line 5) have the same observable outcome"}},
 		{"other words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: true is returned by is_even(4)."), []string{"scenarios 1 (request line 4) and 2 (request line 5)"}},
-		{"no outcome is a note to the shaper, not a refusal", request("1. A. Outcome: x is 1.", "2. B."), nil},
-		{"empty outcome is a note to the shaper, not a refusal", request("1. A. Outcome:"), nil},
+		{"no outcome", request("1. A. Outcome: x is 1.", "2. B."), []string{"scenario 2 (request line 5) states no observable outcome"}},
+		{"empty outcome", request("1. A. Outcome:"), []string{"scenario 1 (request line 4) states no observable outcome"}},
 		{"wrapped item line", request("1. A.", "   Outcome: x is 1."), nil},
-		{"notes after the list", request("1. A.", "2. B.", "3. C.", "", "Notes for item 1. Check: x. Outcome: a is 1.", "", "Notes for item 2. Outcome: b is 2."), nil},
+		{"notes after the list", request("1. A.", "2. B.", "3. C.", "", "Notes for item 1. Check: x. Outcome: a is 1.", "", "Notes for item 2. Outcome: b is 2."), []string{
+			"scenario 1 (request line 4) states no observable outcome",
+			"scenario 2 (request line 5) states no observable outcome",
+			"scenario 3 (request line 6) states no observable outcome",
+		}},
 		{"one line after the list is a note, not part of the item", request("1. A. Outcome: x is 1.", "", "All scenarios run offline."), nil},
 		{"long name", request("1. " + strings.Repeat("word ", 50) + "Outcome: x is 1."), []string{"scenario 1 (request line 4) has a 249-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading"}},
-		{"long name with a short first sentence", request("1. Short first sentence. " + strings.Repeat("More context words. ", 20) + "Outcome: x is 1."), nil},
-		{"first sentence over the limit", request("1. " + strings.Repeat("word ", 45) + "ends here. Another sentence. Outcome: x is 1."), []string{"scenario 1 (request line 4) has a 234-character name"}},
 		{"name at the limit", request("1. " + strings.Repeat("a", 200) + ". Outcome: x is 1."), nil},
 		{"details under their own heading", request("1. Name one. Outcome: a is 1.", "2. Name two. Outcome: b is 2.", "", "## Check details", "", "For scenario 1: "+strings.Repeat("detail ", 40)+"Outcome: a is 1."), nil},
 		{"routes and code are not paths", "Serve `/api/users`, call `calc.add(1)` and `1.5`, see `calc.js`.\n", nil},
@@ -189,12 +191,11 @@ func TestRequestParagraphAfterBlankLineEndsTheList(t *testing.T) {
 		t.Errorf("item after a note: %+v", later)
 	}
 
-	// (d) a scenario with no outcome is not refused; the shaper is told in a note.
-	if got := requestFindings(root, req("1. A.\n\n"+note)); len(got) != 0 {
-		t.Errorf("findings %q, want none", got)
-	}
-	if got := requestScenarioNotes(req("1. A.\n\n" + note)); len(got) != 1 || !strings.Contains(got[0], "scenario 1 states no outcome in the request") {
-		t.Errorf("notes %q", got)
+	// (d) a scenario with no outcome is still refused.
+	got := requestFindings(root, req("1. A.\n\n"+note))
+	want := "scenario 1 (request line 4) states no observable outcome: add \"Outcome:\" followed by what a user can observe"
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("findings %q, want %q", got, want)
 	}
 
 	// Without a blank line the text is a lazy continuation and is appended.
@@ -240,44 +241,14 @@ func TestRequestFindingsImplicitOutcomes(t *testing.T) {
 			t.Errorf("%s: refused: %q", name, got)
 		}
 	}
-	missing := accept("1. Handle the edge case.", "2. Make it faster.", "3. Handle it. Wrong-implementation: a build that returns nothing.")
-	if got := requestFindings(root, missing); len(got) != 0 {
-		t.Fatalf("a scenario with no outcome is refused: %q", got)
+	got := requestFindings(root, accept("1. Handle the edge case.", "2. Make it faster.", "3. Handle it. Wrong-implementation: a build that returns nothing."))
+	if len(got) != 3 {
+		t.Fatalf("findings %q, want 3", got)
 	}
-	notes := requestScenarioNotes(missing)
-	if len(notes) != 3 {
-		t.Fatalf("notes %q, want 3", notes)
-	}
-	for i, line := range notes {
-		want := fmt.Sprintf("scenario %d states no outcome in the request; the acceptance must state what a user can observe", i+1)
+	for i, line := range got {
+		want := fmt.Sprintf("scenario %d (request line %d) states no observable outcome: add \"Outcome:\" followed by what a user can observe", i+1, i+4)
 		if line != want {
-			t.Errorf("note %q, want %q", line, want)
+			t.Errorf("finding %q, want %q", line, want)
 		}
-	}
-}
-
-func TestRequestLongNameIsItsFirstSentence(t *testing.T) {
-	first := "Retry stops after three attempts"
-	rest := strings.Repeat("The scheduler keeps its backoff state between attempts. ", 7)
-	request := "Change it.\n\n## Acceptance\n1. " + first + ". " + rest + "Outcome: the third failure is reported.\n2. Other. Outcome: it is logged.\n"
-	if n := len(requestScenarios(request)[0].text) - len("Outcome: the third failure is reported."); n < 380 {
-		t.Fatalf("test text before Outcome is %d bytes, want a long one", n)
-	}
-	if got := requestFindings(t.TempDir(), request); len(got) != 0 {
-		t.Fatalf("refused: %q", got)
-	}
-	names := requestScenarioNames(request)
-	if want := []string{first, "Other"}; strings.Join(names, "|") != strings.Join(want, "|") {
-		t.Fatalf("names %q, want %q", names, want)
-	}
-	if sc := requestScenarios(request); !sc[0].shortened || sc[1].shortened {
-		t.Errorf("shortened flags %v %v, want true false", sc[0].shortened, sc[1].shortened)
-	}
-	feature := "Feature: x\n Scenario: " + first + "\n  Then ok\n Scenario: Other\n  Then ok\n"
-	if got := explicitBoundaryProblems(request, feature); len(got) != 0 {
-		t.Errorf("a feature declaring the short names is refused: %q", got)
-	}
-	if got := explicitBoundaryProblems(request, strings.Replace(feature, first, first+" and more", 1)); len(got) == 0 {
-		t.Error("a feature that does not declare the short name exactly is accepted")
 	}
 }

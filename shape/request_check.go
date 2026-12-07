@@ -19,19 +19,14 @@ import (
 
 // The request check is the model-free first step of a new `kogen intent shape`: it reads the
 // request text and the checkout, and spends no provider request, shaper round or Kogen check.
-// It has five findings, each with one treatment. Shape never refuses what it can handle itself:
+// It has five findings, each with one treatment:
 //
 //   - the request names a protected file as something to edit: the demand is removed, a line says
 //     the change must not touch the file, and the repaired text replaces the request;
-//   - a scenario name (the text before `Outcome:`) is longer than requestNameLimit characters: the
-//     name is its first sentence, the rest stays in the request as context, and a line says so;
-//     only a first sentence that is itself longer than requestNameLimit is refused;
-//   - a scenario states no observable outcome: not refused; the shaper is told in the scenario
-//     notes (requestScenarioNotes) that the acceptance must state what a user can observe, because
-//     project.CheckIntent refuses a scenario of acceptance.feature that has no Then step;
-//   - two scenarios have the same observable outcome, or a `Depends-on:` line names an Intent no
-//     commit of HEAD carries as `Kogen-Intent:`: the request is refused, naming the request line
-//     of each scenario.
+//   - two scenarios have the same observable outcome, a scenario has no observable outcome, a
+//     scenario name is longer than requestNameLimit characters, or a `Depends-on:` line names an
+//     Intent no commit of HEAD carries as `Kogen-Intent:`: the request is refused, naming the
+//     request line of each scenario.
 //
 // Scenarios are the numbered items under an `## Acceptance` heading, each stating its observable
 // outcome after `Outcome:` or in a sentence that states a result; a paragraph after the list is a
@@ -83,13 +78,11 @@ func init() {
 
 // requestScenario is one numbered item under the acceptance heading.
 type requestScenario struct {
-	number string
-	line   int // request line of the item, from 1
-	text   string
-	name   string // the text before `Outcome:`, or its first sentence when that is over requestNameLimit
-	// shortened is set when name is the first sentence of a longer text before `Outcome:`.
-	shortened bool
-	outcome   string
+	number  string
+	line    int // request line of the item, from 1
+	text    string
+	name    string // the text before `Outcome:`
+	outcome string
 	// implicit is set when outcome is the sentence that states a result without `Outcome:`.
 	implicit bool
 }
@@ -132,13 +125,7 @@ func requestScenarios(request string) []requestScenario {
 	for i := range out {
 		if m := requestOutcomeRe.FindStringSubmatchIndex(out[i].text); m != nil {
 			out[i].outcome = strings.TrimSpace(out[i].text[m[2]:m[3]])
-			out[i].name = requestTrimName(out[i].text[:m[0]])
-			if utf8.RuneCountInString(out[i].name) > requestNameLimit {
-				// The remainder stays in the request as context; it is not part of the name.
-				if first := requestTrimName(requestSentenceRe.Split(out[i].name, 2)[0]); first != "" && first != out[i].name {
-					out[i].name, out[i].shortened = first, true
-				}
-			}
+			out[i].name = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(out[i].text[:m[0]]), ".:;- "))
 			continue
 		}
 		// No `Outcome:`: a sentence that states a result a user can observe still counts. The
@@ -151,11 +138,6 @@ func requestScenarios(request string) []requestScenario {
 		}
 	}
 	return out
-}
-
-// requestTrimName is the name a scenario has for the text before `Outcome:`.
-func requestTrimName(text string) string {
-	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(text), ".:;- "))
 }
 
 // outcomeKey is what two outcomes are compared by: their words without the words that only
@@ -271,7 +253,8 @@ func requestFindings(root, request string) []string {
 			lines = append(lines, fmt.Sprintf("scenario %s has a %d-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading", sc.at(), n))
 		}
 		if sc.outcome == "" {
-			continue // requestScenarioNotes tells the shaper; project.CheckIntent refuses a scenario with no Then step
+			lines = append(lines, fmt.Sprintf("scenario %s states no observable outcome: add \"Outcome:\" followed by what a user can observe", sc.at()))
+			continue
 		}
 		if sc.implicit {
 			continue
@@ -340,11 +323,6 @@ func checkRequest(s *sys.Session, root string, cfg *project.Config, request stri
 		e.Lines = lines
 		return "", e
 	}
-	for _, sc := range requestScenarios(request) {
-		if sc.shortened {
-			s.Progress("request: scenario " + sc.number + " name shortened to its first sentence")
-		}
-	}
 	protected, err := project.Protected(root, cfg)
 	if err != nil {
 		return "", err
@@ -379,19 +357,6 @@ func requestScenarioNames(request string) []string {
 		}
 	}
 	return names
-}
-
-// requestScenarioNotes are what the shaper is told about scenarios whose request text is
-// incomplete: a scenario that states no outcome. The request check does not refuse it because
-// project.CheckIntent refuses an acceptance.feature scenario with no Then step.
-func requestScenarioNotes(request string) []string {
-	var notes []string
-	for _, sc := range requestScenarios(request) {
-		if sc.outcome == "" {
-			notes = append(notes, fmt.Sprintf("scenario %s states no outcome in the request; the acceptance must state what a user can observe", sc.number))
-		}
-	}
-	return notes
 }
 
 // explicitBoundaryProblems compares only boundaries declared by the request with parsed declarations.
