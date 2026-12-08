@@ -613,6 +613,20 @@ func (sh *shaping) packageHash() (string, error) {
 	return project.Hash(sh.root, baseline), nil
 }
 
+// contractKey is the hash of the Intent and feature files, which is all the contract review's
+// verdict is cached by: an edit to step code alone does not run it again.
+func (sh *shaping) contractKey() (string, error) {
+	intent, err := os.ReadFile(filepath.Join(sh.root, project.IntentMDPath(sh.slug)))
+	if err != nil {
+		return "", err
+	}
+	feature, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))
+	if err != nil {
+		return "", err
+	}
+	return ContentHash(append(append(intent, 0), feature...)), nil
+}
+
 // contractCheck gives the candidate on disk to the review and, for the findings Kogen found
 // evidence for, to the confirmation. It returns the item lines of the confirmed findings, nil
 // when the candidate may go on.
