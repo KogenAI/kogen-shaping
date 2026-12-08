@@ -1,0 +1,69 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// This supplied harness observes Shape's submission replies, not a test the implementation must invent.
+func TestAdvisoryRoundObservation(t *testing.T) {
+	const long = "Add an is-even check for integers and also reject all"
+	type round struct {
+		Text         string `json:"text"`
+		Ready        bool   `json:"ready"`
+		Observations bool   `json:"observations"`
+	}
+	changed := map[string]any{"files": []any{map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + "// changed\n"}}}
+	cases := []struct {
+		name string
+		subs []map[string]any
+	}{
+		// Round 1 is red with no notes; round 2 is edited and carries one advisory note (a title
+		// longer than 50 characters is shortened with a note), still red.
+		{"notes", []map[string]any{shpFiles(), shpTitled(long, "")}},
+		// Round 1 is red with no notes; round 2 is edited and still carries no note; round 3 is the
+		// identical resubmit of round 2.
+		{"plain", []map[string]any{shpFiles(), changed, changed}},
+	}
+	out := map[string][]round{}
+	for _, c := range cases {
+		f := newShpFx(t)
+		stateDir := filepath.Join(f.Root, ".kogen/local/shaping", shpSlug)
+		ev, err := NewEvidence(stateDir, shpSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := project.LoadConfig(f.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache := verify.NewBuildCache()
+		rd := &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg, Tools: fixtureTools(f.S), Evidence: ev, BoundShapeAcceptance: true, Cache: cache}
+		sh := &shaping{s: f.S, repo: f.Repo, root: f.Root, slug: shpSlug, cfg: cfg, role: cfg.Models["shape"], ev: ev, rd: rd, client: f.Client, stateDir: stateDir,
+			originals: map[string]original{}, proposed: map[string]string{}, ledger: &decisionLedger{}, round: 1,
+			contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
+			dropInvented: true, keepStaticCopy: true, request: "Add calc.is_even(n).", inspected: true}
+		for _, sub := range c.subs {
+			text, o, err := sh.submit(context.Background(), sub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[c.name] = append(out[c.name], round{Text: text, Ready: o.kind == outReady, Observations: o.kind == outObservations})
+		}
+		cache.Close()
+		ev.Finish()
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("ADVISORY_ROUND_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1156,6 +1156,39 @@ func TestShapeShortensATooLongTitleAtOnce(t *testing.T) {
 		}
 		shpEq(t, "refused", strings.Join(shpRefused(f), " "), "1:decision_evidence")
 	})
+	t.Run("red round with only the note is accepted", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		stateDir := filepath.Join(f.Root, ".kogen/local/shaping", shpSlug)
+		ev, err := NewEvidence(stateDir, shpSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ev.Finish()
+		cfg, err := project.LoadConfig(f.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache := verify.NewBuildCache()
+		defer cache.Close()
+		rd := &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg, Tools: fixtureTools(f.S), Evidence: ev, BoundShapeAcceptance: true, Cache: cache}
+		sh := &shaping{s: f.S, repo: f.Repo, root: f.Root, slug: shpSlug, cfg: cfg, role: cfg.Models["shape"], ev: ev, rd: rd, client: f.Client, stateDir: stateDir,
+			originals: map[string]original{}, proposed: map[string]string{}, ledger: &decisionLedger{}, round: 1,
+			contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
+			dropInvented: true, keepStaticCopy: true, request: "Add calc.is_even(n).", inspected: true}
+		first, out, err := sh.submit(context.Background(), shpFiles())
+		if err != nil || out.kind != outObservations {
+			t.Fatalf("first submit: %q, %v, %v", first, out.kind, err)
+		}
+		reply, out, err := sh.submit(context.Background(), shpTitled(long, ""))
+		if err != nil || out.kind != outReady {
+			t.Fatalf("second submit: %q, %v, %v", reply, out.kind, err)
+		}
+		want := "note:\nthe title was shortened to 50 characters: " + short + "; keep this title in later submissions\naccepted: the Intent is ready"
+		if !strings.HasPrefix(reply, want) {
+			t.Fatalf("submission reply = %q, want prefix %q", reply, want)
+		}
+	})
 	t.Run("another problem remains", func(t *testing.T) {
 		parallel(t)
 		unsourced := shpTitled(long, "- Non-integers raise TypeError.")

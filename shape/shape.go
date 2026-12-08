@@ -2505,6 +2505,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			}
 		}
 	}
+	// Accept red readiness with a passed contract and only advisory notes without a resubmit.
 	if result.kind == outObservations && sh.contractChecked[hash] && len(sh.notes) > 0 {
 		return "accepted: the Intent is ready", outcome{kind: outReady}, nil
 	}
