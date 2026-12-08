@@ -3,7 +3,6 @@ package shape
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,9 +48,9 @@ func TestBudgetStopNoSubmitLine(t *testing.T) {
 	}
 }
 
-// TestBudgetStopStatesTheConfiguredBudget: with a 25-minute budget the outcome text, the budget
-// line and the remaining and over figures all use 25 minutes.
-func TestBudgetStopStatesTheConfiguredBudget(t *testing.T) {
+// TestBudgetStopHandsOverUnderTheConfiguredBudget: with a 25-minute budget a last checked package
+// that ran past it is handed over as ready.
+func TestBudgetStopHandsOverUnderTheConfiguredBudget(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t)
 	f.useExternalShape()
@@ -82,29 +81,13 @@ func TestBudgetStopStatesTheConfiguredBudget(t *testing.T) {
 		},
 	}
 	f.newSession()
-	_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug,
+	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug,
 		Request: "Add calc.is_even(n).", Client: f.Client, External: x.external(), Now: clock.now})
-	e := shpWantError(t, err, "shape", "invalid_output", "the shaper used its 25-minute shaping budget", 1)
-	var attempts []string
-	budgetLines := 0
-	for _, l := range e.Lines {
-		if strings.HasPrefix(l, "shaping budget: ") {
-			budgetLines++
-			if !strings.HasPrefix(l, "shaping budget: 1500 s (25 min") {
-				t.Fatalf("budget line: %s", l)
-			}
-		}
-		if strings.HasPrefix(l, "attempt ") {
-			attempts = append(attempts, strings.ReplaceAll(l, "\n", " "))
-		}
+	if err != nil || exit != 0 {
+		t.Fatalf("exit %d, err %v\nstderr: %s", exit, err, f.Stderr)
 	}
-	shpEq(t, "budget lines", budgetLines, 1)
-	want := []string{
-		"attempt 1: gate validation, model request 1200 s, Kogen checks 0 s, 300 s remaining",
-		"attempt 2: gate contract, model request 360 s, Kogen checks 120 s, 0 s remaining, 60 s over",
-	}
-	if !slices.Equal(attempts, want) {
-		t.Fatalf("attempt lines:\n%s\nwant:\n%s", strings.Join(attempts, "\n"), strings.Join(want, "\n"))
+	if !f.exists(".kogen/local/provenance/is-even/current.json") {
+		t.Fatal("the handed-over package has no provenance")
 	}
 }
 
