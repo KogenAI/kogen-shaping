@@ -2505,6 +2505,9 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			}
 		}
 	}
+	if result.kind == outObservations && sh.contractChecked[hash] && len(sh.notes) > 0 {
+		return "accepted: the Intent is ready", outcome{kind: outReady}, nil
+	}
 	if result.kind == outObservations && sh.contractChecked[hash] {
 		sh.readinessReview = &readinessReview{ready: sh.ready, packageHash: hash, evidenceHash: evidenceHash}
 	}
