@@ -795,6 +795,52 @@ type original struct {
 	absent  bool
 }
 
+// passedPackage is the checkout's files as they stood when a package passed the static, readiness
+// and scope checks with open observations, and the readiness result it passed with.
+type passedPackage struct {
+	files map[string]original
+	ready *verify.Ready
+}
+
+// rememberPassed keeps the files of the package that just passed with open observations.
+func (sh *shaping) rememberPassed() {
+	p := &passedPackage{files: map[string]original{}, ready: sh.ready}
+	for path := range sh.originals {
+		b, err := os.ReadFile(filepath.Join(sh.root, path))
+		p.files[path] = original{content: b, absent: err != nil}
+	}
+	sh.passed = p
+}
+
+// handOver ends a shaping that ran out of rounds or time as ready with the last package that
+// passed, restored as it was checked, carrying its open observations. Without one, stop stands.
+func (sh *shaping) handOver(stop outcome) (outcome, error) {
+	p := sh.passed
+	if p == nil {
+		return stop, nil
+	}
+	for path, o := range p.files {
+		file := filepath.Join(sh.root, path)
+		if o.absent {
+			if err := os.RemoveAll(file); err != nil {
+				return outcome{}, err
+			}
+		} else if err := os.WriteFile(file, o.content, 0o666); err != nil {
+			return outcome{}, err
+		}
+	}
+	sh.ready = p.ready
+	return outcome{kind: outReady}, sh.recordReadyRun()
+}
+
+// recordReadyRun writes the run records the card reads for a package handed on as ready.
+func (sh *shaping) recordReadyRun() error {
+	if err := os.WriteFile(filepath.Join(sh.ev.Dir, unresolvedFile), []byte("[]"), 0o600); err != nil {
+		return err
+	}
+	return sh.writeInventedDropped()
+}
+
 // shaping is one run of the shaper conversation.
 type shaping struct {
 	transcript       []any // native conversation at the pending question boundary
@@ -850,6 +896,7 @@ type shaping struct {
 	proposed      map[string]string // path to proposed content, accumulated over the run
 	declaredSteps []string          // proposed JavaScript steps once declared in Acceptance:
 	ready         *verify.Ready
+	passed        *passedPackage // the last package that passed every check with open notes
 	requests      int
 	// preparationRefused are the failure signatures of the preparation failures refused in this run.
 	preparationRefused []preparationSignature
@@ -921,8 +968,6 @@ type shaping struct {
 	lastGate         string           // the gate of the last refused submission
 	modelTime        time.Duration    // the time of the model request that produced the current submissions
 	timedAttempts    []timedAttempt   // every refused submission with its timings, oldest first
-	lastChecked      *timedAttempt    // the last submission when it was checked without a gate refusal, nil otherwise
-	contractRan      bool             // the contract review or confirmation ran in the current submission
 	lastRefusal      []string         // its problem lines as recorded in submission_refused
 	// unresolved are the refusals since the last submission answered with readiness failures.
 	unresolved []shapeRefusal
@@ -1323,10 +1368,12 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 	var lastAnswer string
 	for {
 		if sh.sinceStart() >= wallCeiling {
-			return ceilingStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), usage, nil
+			out, err := sh.handOver(ceilingStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
+			return out, usage, err
 		}
 		if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
-			return budgetStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.chargedTime(), sh.requests, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), usage, nil
+			out, err := sh.handOver(budgetStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.chargedTime(), sh.requests, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
+			return out, usage, err
 		}
 		sh.s.Progress(fmt.Sprintf("kogen: shaping (request %d, %d s)", sh.requests+1, sh.elapsed()))
 		t0 := time.Now()
@@ -1558,10 +1605,12 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 	repeats := readinessRepeats{}
 	for {
 		if sh.sinceStart() >= wallCeiling {
-			return ceilingStop(sh.budgetValue(), last, "", 0, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil
+			out, err := sh.handOver(ceilingStop(sh.budgetValue(), last, "", 0, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
+			return out, x, err
 		}
 		if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
-			return budgetStop(sh.budgetValue(), last, "", 0, sh.chargedTime(), x.rounds, sh.budgetAttempts(), sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()), x, nil
+			out, err := sh.handOver(budgetStop(sh.budgetValue(), last, "", 0, sh.chargedTime(), x.rounds, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
+			return out, x, err
 		}
 		if feedback != "" {
 			for _, line := range roundFeedbackLines(x.rounds, feedbackText) {
@@ -1573,6 +1622,10 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 		clear(sh.externalReads)
 		roundStart := sh.ev.clock()
 		res, err := x.round(ctx, feedback)
+		if e, ok := sys.AsError(err); ok && e.Reason == "executor_round_limit" && sh.passed != nil {
+			out, err := sh.handOver(outcome{})
+			return out, x, err
+		}
 		if err != nil {
 			return outcome{}, x, err
 		}
@@ -1918,7 +1971,7 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 	sh.submissions++
 	sh.packageKey, sh.unchangedOf, sh.unchanged = "", 0, false
 	sh.priorRefusal, sh.lastCounted, sh.sameOf = sh.lastCounted, nil, 0
-	sh.lastChecked, sh.contractRan, sh.referenceRefusal = nil, false, false
+	sh.referenceRefusal = false
 	text, out, err := sh.submitOne(ctx, args)
 	if err == nil && len(sh.notes) > 0 && out.kind != outQuestions {
 		text = "note:\n" + strings.Join(sh.notes, "\n") + "\n" + text
@@ -1932,34 +1985,15 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 	}
 	if err == nil && out.kind == outObservations {
 		sh.unresolved = nil
+		sh.rememberPassed()
 	}
 	if sh.lastCounted != nil {
 		sh.timedAttempts = append(sh.timedAttempts, timedAttempt{
 			attempt: sh.submissions, gate: sh.lastCounted.gate, model: sh.modelTime,
 			check: sh.ev.clock().Sub(checkStart), remaining: sh.budgetValue() - sh.chargedTime(),
 		})
-	} else if err == nil && out.kind == outObservations {
-		gate := "readiness"
-		if sh.contractRan {
-			gate = "contract"
-		}
-		charged := sh.chargedTime()
-		sh.lastChecked = &timedAttempt{
-			attempt: sh.submissions, gate: gate, model: sh.modelTime,
-			check: sh.ev.clock().Sub(checkStart), remaining: sh.budgetValue() - charged, over: charged - sh.budgetValue(),
-		}
 	}
 	return text, out, err
-}
-
-// budgetAttempts are the lines' attempts of the budget refusal: every refused submission, then the
-// last submission when it was checked without a gate refusal.
-func (sh *shaping) budgetAttempts() []timedAttempt {
-	attempts := slices.Clone(sh.timedAttempts)
-	if sh.lastChecked != nil {
-		attempts = append(attempts, *sh.lastChecked)
-	}
-	return attempts
 }
 
 // shapeRefusal is one refused submission as submission_refused recorded it.
@@ -2227,10 +2261,7 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 		text, out = sh.reportHeldRecord(text, out)
 	}
 	if err == nil && out.kind == outReady {
-		if werr := os.WriteFile(filepath.Join(sh.ev.Dir, unresolvedFile), []byte("[]"), 0o600); werr != nil {
-			return "", outcome{}, werr
-		}
-		if werr := sh.writeInventedDropped(); werr != nil {
+		if werr := sh.recordReadyRun(); werr != nil {
 			return "", outcome{}, werr
 		}
 	}
@@ -2439,7 +2470,6 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	}
 	if sh.lastFresh && !sh.contractChecked[hash] {
 		beforeContract := sh.ready
-		sh.contractRan = true
 		var confirmed contractConfirmed
 		if err := sh.ev.Timed("contract", func() (err error) {
 			if confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {

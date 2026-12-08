@@ -45,7 +45,7 @@ func TestExternalShaperLastRoundPassingPackageIsAcknowledged(t *testing.T) {
 }
 
 // The acknowledging round is for the acknowledgment only: a package changed in it is not given
-// another round, and a refusal in the last counted round still ends at the cap.
+// another round, and the shaping ends ready with the last package that passed, with its open notes.
 func TestExternalShaperAcknowledgingRoundIsNotAFurtherRepairRound(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t)
@@ -53,9 +53,14 @@ func TestExternalShaperAcknowledgingRoundIsNotAFurtherRepairRound(t *testing.T) 
 	invalid := result(shpInvalidFiles())
 	x := &shapeExec{t: t, cap: 2, rounds: []func(int, string) (executor.RoundResult, error){
 		invalid, result(shpFiles()), revisedFeature(1), revisedFeature(2)}}
-	_, err := f.shapeWith(x, "Add calc.is_even(n). Non-integers raise TypeError.")
-	shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 2 rounds", 1)
+	exit, err := f.shapeWith(x, "Add calc.is_even(n). Non-integers raise TypeError.")
+	if err != nil || exit != 0 {
+		t.Fatalf("exit %d, err %v\nstderr: %s", exit, err, f.Stderr)
+	}
 	if len(x.inputs) != 3 {
 		t.Fatalf("%d rounds, want 3", len(x.inputs))
+	}
+	if !f.exists(".kogen/local/provenance/is-even/current.json") {
+		t.Fatal("the handed-over package has no provenance")
 	}
 }
