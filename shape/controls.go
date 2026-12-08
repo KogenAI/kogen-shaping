@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -1819,6 +1820,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	// Only the trusted qualification fixture can opt in, and only for exactly two
 	// wrong witnesses. The full reference is always a batch of one.
 	paired := sh.trialWrongPair && len(cf.wrong) == 2
+	concurrent := min(runtime.GOMAXPROCS(0), len(cf.wrong)) > 1
 	timeLine := func(completed int) []string {
 		line := fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; the cap is the larger of %d seconds and %d seconds per planned run) after %d of %d runs completed; the check stopped.",
 			seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), completed, n)
@@ -1827,7 +1829,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), int(controlsTimePerCheckRun/time.Second), checkRuns, completed, n)
 		}
 		rejected := controlsFinishedRejected(props, cf, scenarios, feature, runs, stepFiles)
-		if paired {
+		if concurrent {
 			// Wall time divided by completed runs is not an arm duration when they overlap.
 			return append([]string{line}, rejected...)
 		}
@@ -1894,10 +1896,10 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			}
 		}
 		width := 1
-		if paired && i == 1 {
-			width = 2
+		if i > 0 {
+			width = min(runtime.GOMAXPROCS(0), 1+len(cf.wrong)-i)
 		}
-		var arms [2]arm
+		arms := make([]arm, width)
 		for j := range width {
 			a, index := &arms[j], i+j
 			a.impl, a.overlays = "correct implementation", []controlsOverlay{cf.correct}
@@ -1932,7 +1934,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		if width == 1 {
 			run(&arms[0])
 		} else {
-			// Both arms share the original deadline. Join both command groups before
+			// All arms share the original deadline. Join every command group before
 			// using either result, including when the first-listed arm times out.
 			var wg sync.WaitGroup
 			for j := range width {
@@ -1959,7 +1961,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			}
 			if result.cutOff {
 				cutOff = true
-				if width == 2 {
+				if width > 1 {
 					// Keep the slot so a completed peer's verdict is still associated
 					// with its own witness when formatting the cutoff diagnostics.
 					runs = append(runs, result)
