@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -369,6 +370,10 @@ func controlsReal(t *testing.T, c controlsCandidate) (*shpFx, *shaping) {
 	node := os.Getenv("KOGEN_NODE")
 	if node == "" {
 		node = "node"
+	}
+	if t.Name() != "TestTwoWitnessQualification" {
+		prev := runtime.GOMAXPROCS(1)
+		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 	}
 	f := newShpFx(t)
 	f.write("calc.js", controlsCalc("add", "sub"))
