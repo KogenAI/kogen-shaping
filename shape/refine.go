@@ -1392,9 +1392,6 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 	if err != nil {
 		return "", refineOutcome{}, err
 	}
-	if problems := specReplayProblemsAt(r.scratch, r.slug, r.cfg); len(problems) > 0 {
-		return r.refused(attempt, contractGate, "invalid submission:\n"+strings.Join(problems, "\n"))
-	}
 	if r.revision == nil {
 		if err := sharedStepCollision(r.scratch, r.slug, r.cfg); err != nil {
 			return "", refineOutcome{}, err

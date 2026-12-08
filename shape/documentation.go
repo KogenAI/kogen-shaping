@@ -149,7 +149,7 @@ func (sh *shaping) publicationProblems(files []proposedFile) []string {
 			text = f.content
 		}
 	}
-	return append(documentationProblems(text, sh.docs), sh.specReplayProblems(files)...)
+	return documentationProblems(text, sh.docs)
 }
 
 func documentationProblems(intent string, docs []map[string]any) []string {

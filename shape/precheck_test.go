@@ -20,25 +20,19 @@ func preFiles(files ...any) map[string]any { return map[string]any{"files": file
 func TestShapeDeclaredFileGapsAreAllNamed(t *testing.T) {
 	parallel(t)
 	const model = ".kogen/intents/is-even/model.qnt"
-	const modelBody = "module is_even {\n  var count: int\n  action init = count' = 0\n  action step = count' = count\n  val Holds = count >= 0\n}\n"
-	const tracePath, traceBody = "traces/holds.trace", "deposit\n"
 	intent := strings.Replace(shpScopedIntentMD, "Model: not applicable — a pure function without state",
 		"Model: "+model+" invariants=Holds seed=1 samples=10 steps=5", 1)
 	intent = strings.Replace(intent, "- features/steps/is-even__steps.js\n", "- features/steps/is-even__steps.js\n- features/steps/is-even__more.js\n- features/steps/is-even__steps.js\n", 1)
-	// A stateful Intent must carry a Spec replay section; with the model and its replay present the
-	// publication gate passes and the intent gate names the remaining declared acceptance gaps.
-	intent = strings.Replace(intent, "## Tests", specReplaySectionText(tracePath, traceBody, "holds-replay", "Holds")+"\n## Tests", 1)
 	outside := preFiles(preFile("calc.js", "x"))
 	f := newShpFx(t,
-		shpSubmit("c1", preFiles(preFile(preIntentPath, intent), preFile(model, modelBody))),
+		shpSubmit("c1", preFiles(preFile(preIntentPath, intent))),
 		shpSubmit("c2", preFiles(preFile(preFeaturePath, shpFeature))),
 		shpSubmit("c3", outside), shpSubmit("c4", outside), shpSubmit("c5", outside))
-	f.write(tracePath, traceBody)
 	exit, err := f.shape("Add calc.is_even(n).")
 	shpWantError(t, err, "shape", "incomplete_package", "within 3 attempts", 1)
 	shpEq(t, "exit", exit, 1)
 	reqs := f.Prov.requests()
-	gaps := []string{"acceptance.feature does not exist", preStepGap, "acceptance: features/steps/is-even__more.js does not exist"}
+	gaps := []string{"acceptance.feature does not exist", preStepGap, "acceptance: features/steps/is-even__more.js does not exist", "model: " + model + " does not exist"}
 	shpEq(t, "refusal", shpOutputs(reqs[1])["c1"], "invalid submission:\n"+strings.Join(gaps, "\n")+"\nEarlier well-formed proposals are retained; submit only corrections.")
 	shpEq(t, "precheck", shpOutputs(reqs[2])["c2"], "not submitted: the package still has these gaps, and this call was not counted as a submission attempt:\n"+
 		strings.Join(gaps[1:], "\n")+"\nThe files of this call were retained with your earlier proposals. Add what is missing with propose_files; the next submission counts as an attempt.")
