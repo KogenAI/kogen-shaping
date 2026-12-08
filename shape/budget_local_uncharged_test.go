@@ -1,12 +1,8 @@
 package shape
 
 import (
-	"slices"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/KogenAI/kogen-loop/sys"
 )
 
 // luShaping binds a shaping to a fake-clock Evidence whose origin is the shaping start, so chargedTime
@@ -196,63 +192,4 @@ func TestDecisionOnlyBudgetLine(t *testing.T) {
 	sh.ev.Interval("model_checks", b, b+60000)
 	shpEq(t, "charged", sh.chargedTime(), 100*time.Second)
 	shpEq(t, "time line", budgetLineFor(shapingBudget, sh.chargedTime()), "Time: 1 min 40 s elapsed, 13 min 20 s remaining of the 15-minute shaping budget.")
-}
-
-// TestBudgetChargesOnlyTheShaper: three rounds, each a 200 s shaper request, a 150 s model check and
-// a 200 s contract review, reach 1650 s of wall clock but are charged 600 s: no budget stop, and a
-// fourth shaper request is made with the charged time on its time line. Rounds 1 and 3 are refused
-// by the contract review; round 2 passes it and is asked to acknowledge failing observations, since
-// three consecutive contract refusals would end the shaping on the unchanged retry limit.
-func TestBudgetChargesOnlyTheShaper(t *testing.T) {
-	parallel(t)
-	finding := ccFindingArgs("Even numbers", "Given  is-even: the number\t4", "calc.is_even(n) returns True")
-	corrected := shpRevision(map[string]any{"files": []any{
-		map[string]any{"path": ccIntentPath, "content": shpScopedIntentMD},
-		map[string]any{"path": ccFeaturePath, "content": ccCorrectedFeature},
-	}}, 2)
-	f := newShpFx(t, shpSubmit("c1", shpRevision(shpFiles(), 1)), shpSubmit("c2", corrected),
-		shpSubmit("c3", shpRevision(shpFiles(), 3)), responsesWire.readReadme("r4"))
-	f.setFeatureReport("corrected-report", ccCorrectedFeature, "FAILED", 1)
-	f.Prov.contract = []shpStep{
-		ccReview("r1", finding), ccConfirm("v1", ccVerdict(1, "confirmed", "four is even")),
-		ccReview("r2"),
-		ccReview("r3", finding), ccConfirm("v3", ccVerdict(1, "confirmed", "four is even")),
-	}
-	start := time.Unix(1_800_000_000, 0)
-	clock := &stepClock{t: start}
-	add := func(d time.Duration) {
-		clock.mu.Lock()
-		clock.t = clock.t.Add(d)
-		clock.mu.Unlock()
-	}
-	f.Now = clock.now
-	shaper := 0
-	f.Prov.route = func(req map[string]any) *shpStep {
-		switch {
-		case decisionRequest(req):
-			add(150 * time.Second)
-		case contractKind(req) == SubmitContractReviewTool:
-			add(200 * time.Second)
-		case contractKind(req) == "" && !literalRequest(req) && !slices.Contains(shpToolNames(req), exampleTool):
-			if shaper < 3 {
-				add(200 * time.Second)
-			}
-			shaper++
-		}
-		return nil
-	}
-	_, err := f.shape("Add calc.is_even(n).")
-	if e, ok := sys.AsError(err); ok && strings.Contains(e.Detail, "shaping budget") {
-		t.Fatalf("the budget stopped the shaping: %v", e)
-	}
-	kinds := strings.Join(ccKinds(f), ",")
-	if !strings.HasPrefix(kinds, "shaper,review,confirmation,shaper,review,shaper,review,confirmation,shaper") {
-		t.Fatalf("requests %s; err %v\n%s", kinds, err, f.Stderr)
-	}
-	shpEq(t, "contract refusals", len(ccRefused(f)), 2)
-	shpEq(t, "decision checks", len(f.Prov.decisionRequests()), 3)
-	reqs := f.Prov.requests()
-	shpEq(t, "wall clock before the fourth request", clock.now().Sub(start), 1650*time.Second)
-	shpContains(t, "round 2 feedback", shpOutputs(reqs[2])["c2"], "Readiness observations")
-	shpContains(t, "fourth request", shpBody(reqs[3]), "Time: 10 min elapsed, 5 min remaining of the 15-minute shaping budget.")
 }

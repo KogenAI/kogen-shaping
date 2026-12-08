@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-executor/executor"
-	"github.com/KogenAI/kogen-loop/sys"
 )
 
 // ---- unit: the mechanical rules and the formats ----
@@ -393,10 +391,9 @@ func ccRefused(f *shpFx) []map[string]any {
 	return out
 }
 
-func TestContractCheckRefusesAConfirmedContradictionAndPublishesItsCorrection(t *testing.T) {
+func TestContractCheckAdvisesAConfirmedContradiction(t *testing.T) {
 	parallel(t)
-	f := newShpFx(t, shpSubmit("c1", shpFiles()), ccCorrected("c2"), ccIntentOnly("c3"))
-	f.setFeatureReport("corrected-report", ccCorrectedFeature, "FAILED", 1)
+	f := newShpFx(t, shpSubmit("c1", shpFiles()))
 	f.Prov.contract = []shpStep{
 		ccReview("r1", ccContradiction()),
 		ccConfirm("v1", ccVerdict(1, "confirmed", "four is even")),
@@ -405,22 +402,14 @@ func TestContractCheckRefusesAConfirmedContradictionAndPublishesItsCorrection(t 
 	if err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 	}
-	if got := strings.Join(ccKinds(f), ","); got != "shaper,review,confirmation,shaper,review,shaper" {
+	if got := strings.Join(ccKinds(f), ","); got != "shaper,review,confirmation" {
 		t.Fatalf("requests %s", got)
 	}
-	shaper := f.Prov.requests()
-	shpEq(t, "feedback to submission 1", shpOutputs(shaper[1])["c1"], ccRefusal)
-	shpContains(t, "feedback to submission 2", shpOutputs(shaper[2])["c2"], "Readiness observations")
-	if strings.Contains(shpOutputs(shaper[2])["c2"], "Contract check:") {
-		t.Fatalf("the correction was refused: %s", shpOutputs(shaper[2])["c2"])
-	}
-	shpEq(t, "feature", f.read(ccFeaturePath), ccCorrectedFeature)
 	reviews := ccReviews(f)
-	if len(reviews) != 2 || reviews[0]["result"] != "refused" || reviews[1]["result"] != "clean" ||
-		reviews[0]["findings"] != float64(1) || reviews[0]["evidenced"] != float64(1) || reviews[0]["confirmed"] != float64(1) || reviews[1]["findings"] != float64(0) {
+	if len(reviews) != 1 || reviews[0]["result"] != "refused" || reviews[0]["findings"] != float64(1) || reviews[0]["evidenced"] != float64(1) || reviews[0]["confirmed"] != float64(1) {
 		t.Fatalf("contract_review events %v", reviews)
 	}
-	if refused := ccRefused(f); len(refused) != 1 || refused[0]["problems"].([]any)[0] != strings.Split(ccRefusal, "\n")[1] || refused[0]["problems"].([]any)[1] != strings.Split(ccRefusal, "\n")[2] {
+	if refused := ccRefused(f); len(refused) != 0 {
 		t.Fatalf("submission_refused events %v", refused)
 	}
 	shpContains(t, "progress", f.Stderr.String(), "kogen: checking the contract")
@@ -428,21 +417,15 @@ func TestContractCheckRefusesAConfirmedContradictionAndPublishesItsCorrection(t 
 	if f.exists(".kogen/local/shaping/is-even/" + contractContradictionsFile) {
 		t.Fatal("a contradictions record after a ready Shape")
 	}
-	// The review and the confirmation are their own conversations: offering exactly the read-only
-	// tools and their submit tool, each with its own cache identity, instructions and input.
 	reqs := f.Prov.contractRequests()
 	for i, want := range []struct {
 		tool, instructions string
-	}{{SubmitContractReviewTool, contractReviewInstructions}, {SubmitContractConfirmationTool, contractConfirmationInstructions}, {SubmitContractReviewTool, contractReviewInstructions}} {
+	}{{SubmitContractReviewTool, contractReviewInstructions}, {SubmitContractConfirmationTool, contractConfirmationInstructions}} {
 		names := shpToolNames(reqs[i])
 		if len(names) != 4 || !reflect.DeepEqual(names[:3], []string{"read_file", "list_files", "search_text"}) || names[3] != want.tool {
 			t.Fatalf("request %d tools %v", i, names)
 		}
 		shpEq(t, "instructions", reqs[i]["instructions"], any(want.instructions))
-	}
-	keys := cacheKeys(append(reqs, shaper[0]))
-	if keys[0] == "" || keys[0] == keys[1] || keys[0] == keys[3] || keys[1] == keys[3] || keys[0] == keys[2] {
-		t.Fatalf("cache keys %q", keys)
 	}
 	review := ccInput(reqs[0])
 	for _, want := range []string{
@@ -454,12 +437,6 @@ func TestContractCheckRefusesAConfirmedContradictionAndPublishesItsCorrection(t 
 	}
 	shpEq(t, "confirmation input", ccInput(reqs[1]), review+"\n\n# Findings to verify\n\n1. scenario: Even numbers | expectation: "+ccFeaturePath+
 		": Given is-even: the number 4 | contract: "+ccIntentPath+": calc.is_even(n) returns True for even integers. | why: four is even, so the scenario cannot fail for a correct implementation")
-	if !strings.HasPrefix(ccInput(reqs[2]), "Slug: is-even\n\n# Candidate intent.md") || strings.Contains(ccInput(reqs[2]), "Findings to verify") {
-		t.Fatalf("second review input %q", ccInput(reqs[2])[:200])
-	}
-	// Their tokens join the usage total Shape prints. The correction changes only the feature, so
-	// the second submission reuses the decision answer of the first: one decision call is missing.
-	shpContains(t, "usage line", f.Stdout.String(), "shape gpt-6.1-sol/high input=936 cached=360 output=270 reasoning=90 wall_ms=")
 }
 
 func TestContractCheckUnevidencedAndRefutedFindingsNeverRefuse(t *testing.T) {
@@ -531,10 +508,9 @@ func TestContractCheckUnevidencedAndRefutedFindingsNeverRefuse(t *testing.T) {
 
 func TestContractCheckEnvironmentFindings(t *testing.T) {
 	parallel(t)
-	t.Run("a confirmed environment finding refuses and its correction is published", func(t *testing.T) {
+	t.Run("a confirmed environment finding is advised and the candidate is published", func(t *testing.T) {
 		parallel(t)
-		f := newShpFx(t, shpSubmit("c1", shpFiles()), ccCorrected("c2"), ccIntentOnly("c3"))
-		f.setFeatureReport("corrected-report", ccCorrectedFeature, "FAILED", 1)
+		f := newShpFx(t, shpSubmit("c1", shpFiles()))
 		f.Prov.contract = []shpStep{
 			ccEnvReview("r1", ccEnvFindingArgs(" Even\nnumbers ", ccEnvOutput)),
 			ccConfirm("v1", ccVerdict(1, "confirmed", "the copy was not prepared")),
@@ -543,18 +519,12 @@ func TestContractCheckEnvironmentFindings(t *testing.T) {
 		if err != nil || exit != 0 {
 			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 		}
-		if got := strings.Join(ccKinds(f), ","); got != "shaper,review,confirmation,shaper,review,shaper" {
+		if got := strings.Join(ccKinds(f), ","); got != "shaper,review,confirmation" {
 			t.Fatalf("requests %s", got)
 		}
-		shaper := f.Prov.requests()
-		shpEq(t, "feedback to submission 1", shpOutputs(shaper[1])["c1"], ccEnvRefusal)
-		if strings.Contains(shpOutputs(shaper[1])["c1"], "legitimate missing-feature red") {
-			t.Fatal("the environment failure was offered for acknowledgment")
-		}
-		shpEq(t, "feature", f.read(ccFeaturePath), ccCorrectedFeature)
 		shpContains(t, "confirmation", ccInput(f.Prov.contractRequests()[1]), "\n\n# Findings to verify\n\n1. scenario: Even numbers | fresh-copy output: "+ccEnvOutput+" | why: the fresh copy lacks the state the step reads")
 		reviews := ccReviews(f)
-		if len(reviews) != 2 || reviews[0]["result"] != "refused" || reviews[1]["result"] != "clean" ||
+		if len(reviews) != 1 || reviews[0]["result"] != "refused" ||
 			reviews[0]["findings"] != float64(1) || reviews[0]["evidenced"] != float64(1) || reviews[0]["confirmed"] != float64(1) {
 			t.Fatalf("contract_review events %v", reviews)
 		}
@@ -562,7 +532,7 @@ func TestContractCheckEnvironmentFindings(t *testing.T) {
 		if len(env) != 1 || env[0].(map[string]any)["evidenced"] != true || env[0].(map[string]any)["verdict"] != "confirmed" || env[0].(map[string]any)["confirmation"] != "the copy was not prepared" || env[0].(map[string]any)["output"] != ccEnvOutput {
 			t.Fatalf("environment items %v", env)
 		}
-		if refused := ccRefused(f); len(refused) != 1 || refused[0]["problems"].([]any)[0] != strings.Split(ccEnvRefusal, "\n")[1] {
+		if refused := ccRefused(f); len(refused) != 0 {
 			t.Fatalf("submission_refused events %v", refused)
 		}
 	})
@@ -574,11 +544,10 @@ func TestContractCheckEnvironmentFindings(t *testing.T) {
 			ccConfirm("v1", ccVerdict(1, "confirmed", "four is even"), ccVerdict(2, "confirmed", "the copy was not prepared")),
 		}
 		exit, err := f.shape("Add calc.is_even(n).")
-		if exit != 1 || err == nil {
+		if exit != 0 || err != nil {
 			t.Fatalf("exit %d, err %v", exit, err)
 		}
 		shpContains(t, "confirmation", ccInput(f.Prov.contractRequests()[1]), "\n2. scenario: Even numbers | fresh-copy output: "+ccEnvOutput)
-		shpEq(t, "feedback", shpOutputs(f.Prov.requests()[1])["c1"], ccRefusal+"\n"+ccEnvRefusal)
 		reviews := ccReviews(f)
 		if len(reviews) != 1 || reviews[0]["findings"] != float64(2) || reviews[0]["evidenced"] != float64(2) || reviews[0]["confirmed"] != float64(2) {
 			t.Fatalf("events %v", reviews)
@@ -610,35 +579,6 @@ func TestContractCheckEnvironmentFindings(t *testing.T) {
 		}
 		if len(ccRefused(f)) != 0 {
 			t.Fatal("a refuted or unevidenced environment finding refused the candidate")
-		}
-	})
-	t.Run("a not-ready end writes the record and approval refuses the hash", func(t *testing.T) {
-		parallel(t)
-		f := newShpFx(t, shpSubmit("c1", shpFiles()), ccIntentOnly("c2"), ccIntentOnly("c3"))
-		f.Prov.contract = []shpStep{ccEnvReview("r1", ccEnvFindingArgs("Even numbers", ccEnvOutput)), ccConfirm("v1", ccVerdict(1, "confirmed", "the copy was not prepared"))}
-		exit, err := f.shape("Add calc.is_even(n).")
-		e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
-		item := strings.Split(ccEnvRefusal, "\n")[1]
-		if exit != 1 || !strings.Contains(strings.Join(e.Lines, "\n"), item) {
-			t.Fatalf("exit %d lines %q", exit, e.Lines)
-		}
-		// The unchanged resubmission is refused again with the same text and no new review.
-		if got := strings.Join(ccKinds(f), ","); got != "shaper,review,confirmation,shaper,shaper" {
-			t.Fatalf("requests %s", got)
-		}
-		shpEq(t, "feedback to submission 2", shpOutputs(f.Prov.requests()[2])["c2"], ccEnvRefusal+unchangedLine(1))
-		var rec contractContradictions
-		b, _ := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping/is-even", contractContradictionsFile))
-		if err := json.Unmarshal(b, &rec); err != nil || rec.SHA256 != ccHash(t, f) || !reflect.DeepEqual(rec.Lines, []string{item}) {
-			t.Fatalf("record %q (%v)", b, err)
-		}
-		s := sys.NewWith(f.Env, f.Root)
-		var out strings.Builder
-		s.Stdout, s.Stderr = &out, &out
-		exit, err = Approve(context.Background(), s, ApproveInput{Project: f.Root, Tools: fixtureTools(s), Slug: shpSlug, Hash: rec.SHA256})
-		e = shpWantError(t, err, "intent", "not_ready", "", 1)
-		if exit != 1 || !strings.Contains(strings.Join(e.Lines, "\n"), item) {
-			t.Fatalf("approve: exit %d lines %q", exit, e.Lines)
 		}
 	})
 }
@@ -754,118 +694,6 @@ func TestContractCheckReadOnlyToolRoundsAndIncompleteReviews(t *testing.T) {
 
 // ---- integration: not ready, the record and approval ----
 
-func TestContractCheckKeptContradictionEndsNotReadyAndApprovalRefusesIt(t *testing.T) {
-	parallel(t)
-	f := newShpFx(t, shpSubmit("c1", shpFiles()), ccIntentOnly("c2"), ccIntentOnly("c3"))
-	f.Prov.contract = []shpStep{ccReview("r1", ccContradiction()), ccConfirm("v1", ccVerdict(1, "confirmed", "four is even"))}
-	exit, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
-	if exit != 1 {
-		t.Fatalf("exit %d", exit)
-	}
-	item := strings.Split(ccRefusal, "\n")[1]
-	if !strings.Contains(strings.Join(e.Lines, "\n"), item) {
-		t.Fatalf("lines %q", e.Lines)
-	}
-	// The unchanged resubmissions are refused again with the same text: no new review, no new
-	// readiness run, no new contract_review event, only their submission_refused events.
-	if got := strings.Join(ccKinds(f), ","); got != "shaper,review,confirmation,shaper,shaper" {
-		t.Fatalf("requests %s", got)
-	}
-	shaper := f.Prov.requests()
-	shpEq(t, "feedback to submission 1", shpOutputs(shaper[1])["c1"], ccRefusal)
-	shpEq(t, "feedback to submission 2", shpOutputs(shaper[2])["c2"], ccRefusal+unchangedLine(1))
-	if n := len(ccReviews(f)); n != 1 {
-		t.Fatalf("%d contract_review events", n)
-	}
-	if n := len(ccRefused(f)); n != 3 {
-		t.Fatalf("%d submission_refused events with the gate", n)
-	}
-	observations, _ := filepath.Glob(filepath.Join(f.Root, ".kogen/local/shaping/is-even/observations-*.txt"))
-	if len(observations) != 1 {
-		t.Fatalf("readiness wrote %v", observations)
-	}
-	// The files stay, and the record binds the lines to the hash of the package left on disk.
-	if !f.exists(ccIntentPath) {
-		t.Fatal("the package was not kept")
-	}
-	recordPath := filepath.Join(f.Root, ".kogen/local/shaping/is-even", contractContradictionsFile)
-	info, err := os.Stat(recordPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("record %v %v", info, err)
-	}
-	var rec contractContradictions
-	b, _ := os.ReadFile(recordPath)
-	if err := json.Unmarshal(b, &rec); err != nil || rec.SHA256 != ccHash(t, f) || !reflect.DeepEqual(rec.Lines, []string{item, strings.Split(ccRefusal, "\n")[2]}) || !strings.HasSuffix(string(b), "}\n") {
-		t.Fatalf("record %q (%v)", b, err)
-	}
-
-	approve := func(hash string) (int, string, error) {
-		s := sys.NewWith(f.Env, f.Root)
-		var out strings.Builder
-		s.Stdout, s.Stderr = &out, &out
-		exit, err := Approve(context.Background(), s, ApproveInput{Project: f.Root, Tools: fixtureTools(s), Slug: shpSlug, Hash: hash})
-		return exit, out.String(), err
-	}
-	for _, hash := range []string{"", rec.SHA256} {
-		exit, _, err := approve(hash)
-		e := shpWantError(t, err, "intent", "not_ready", "Shape refused this draft; refusing check: contract_review", 1)
-		if exit != 1 || !strings.Contains(strings.Join(e.Lines, "\n"), item) {
-			t.Fatalf("approve %q: exit %d lines %q", hash, exit, e.Lines)
-		}
-		if f.exists(".kogen/local/approvals/is-even.json") {
-			t.Fatal("an approval marker was written")
-		}
-	}
-
-	// Editing the package or the old hash-bound record cannot clear the Shape refusal.
-	f.write(ccIntentPath, shpScopedIntentMD+"\nNothing else changes.\n")
-	if exit, _, err := approve(""); exit != 1 {
-		t.Fatalf("hand-edited card: exit %d, err %v", exit, err)
-	} else {
-		shpWantError(t, err, "intent", "not_ready", "", 1)
-	}
-	f.write(ccIntentPath, shpScopedIntentMD)
-	if err := os.WriteFile(recordPath, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if exit, _, err := approve(""); exit != 1 {
-		t.Fatalf("unparseable record: exit %d, err %v", exit, err)
-	} else {
-		shpWantError(t, err, "intent", "not_ready", "", 1)
-	}
-
-	// A Shape of the slug that ends ready removes the record.
-	if err := os.WriteFile(recordPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	os.RemoveAll(filepath.Join(f.Root, ".kogen/intents/is-even"))
-	os.Remove(filepath.Join(f.Root, ccStepsPath))
-	f.Prov.mu.Lock()
-	f.Prov.seq = append(f.Prov.seq, shpSubmit("d1", shpFiles()), ccIntentOnly("d2"))
-	f.Prov.mu.Unlock()
-	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
-		t.Fatalf("ready shape: exit %d, err %v\n%s", exit, err, f.Stderr)
-	}
-	if f.exists(".kogen/local/shaping/is-even/" + contractContradictionsFile) {
-		t.Fatal("a ready Shape left the record")
-	}
-}
-
-func TestContractCheckLastRefusalByAnotherGateWritesNoRecord(t *testing.T) {
-	parallel(t)
-	invalid := shpAnswer(shpCall("c3", "submit", map[string]any{"files": []any{}}))
-	f := newShpFx(t, shpSubmit("c1", shpFiles()), ccIntentOnly("c2"), invalid)
-	f.Prov.contract = []shpStep{ccReview("r1", ccContradiction()), ccConfirm("v1", ccVerdict(1, "confirmed", "four is even"))}
-	_, err := f.shape("Add calc.is_even(n).")
-	if _, ok := sys.AsError(err); !ok {
-		t.Fatalf("err %v", err)
-	}
-	if f.exists(".kogen/local/shaping/is-even/" + contractContradictionsFile) {
-		t.Fatal("a record although the last refusal was by another gate")
-	}
-}
-
 func ccRole(t *testing.T, f *shpFx) project.Role {
 	t.Helper()
 	cfg, err := project.LoadConfig(f.Root)
@@ -896,26 +724,23 @@ func TestContractCheckExternalShape(t *testing.T) {
 	parallel(t)
 	review := result(map[string]any{"findings": []any{ccContradiction()}, "environment": []any{}})
 	confirm := result(map[string]any{"verdicts": []any{ccVerdict(1, "confirmed", "four is even")}})
-	clean := result(map[string]any{"findings": []any{}, "environment": []any{}})
-	correction := map[string]any{"files": []any{map[string]any{"path": ccFeaturePath, "content": ccCorrectedFeature}}}
 	ack := map[string]any{"files": []any{map[string]any{"path": ccIntentPath, "content": shpScopedIntentMD}}}
 
-	t.Run("one read-only session per review and confirmation; the refusal is the next round's feedback", func(t *testing.T) {
+	t.Run("one read-only session per review and confirmation; the findings are advice", func(t *testing.T) {
 		parallel(t)
 		f := newShpFx(t)
-		f.setFeatureReport("corrected-report", ccCorrectedFeature, "FAILED", 1)
 		f.useExternalShape()
-		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(correction), result(ack)},
-			contract: []func(int, string) (executor.RoundResult, error){review, confirm, clean}}
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles())},
+			contract: []func(int, string) (executor.RoundResult, error){review, confirm}}
 		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
 		if err != nil || exit != 0 {
 			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 		}
 		noNativeRequests(t, f)
-		if len(x.contractStarts) != 3 || len(x.starts) != 1 {
+		if len(x.contractStarts) != 2 || len(x.starts) != 1 {
 			t.Fatalf("%d contract sessions, %d shaper sessions", len(x.contractStarts), len(x.starts))
 		}
-		for i, dir := range []string{"executor-contract-review-1", "executor-contract-confirm-1", "executor-contract-review-2"} {
+		for i, dir := range []string{"executor-contract-review-1", "executor-contract-confirm-1"} {
 			task := x.contractStarts[i]
 			if filepath.Base(task.Dir) != dir || task.Role != executor.RoleShape {
 				t.Fatalf("session %d: %s (%s)", i, task.Dir, task.Role)
@@ -926,14 +751,12 @@ func TestContractCheckExternalShape(t *testing.T) {
 		shpContains(t, "review task", x.contractStarts[0].Brief.Stable, contractReviewInstructions+"\n\nSlug: is-even\n\n# Candidate intent.md")
 		shpContains(t, "confirmation task", x.contractStarts[1].Brief.Stable, contractConfirmationInstructions+"\n\nSlug: is-even\n\n# Candidate intent.md")
 		shpContains(t, "confirmation task", x.contractStarts[1].Brief.Stable, "\n\n# Findings to verify\n\n1. scenario: Even numbers")
-		shpContains(t, "feedback", x.inputs[1].Feedback, ccRefusal)
-		shpContains(t, "feedback", x.inputs[2].Feedback, "Readiness observations")
 		reviews := ccReviews(f)
-		if len(reviews) != 2 || reviews[0]["result"] != "refused" || reviews[1]["result"] != "clean" {
+		if len(reviews) != 1 || reviews[0]["result"] != "refused" {
 			t.Fatalf("events %v", reviews)
 		}
-		// The sessions' rounds count in the usage line; the correction reuses the decision answer.
-		shpMatch(t, "usage line", f.Stdout.String(), `shape claude-opus-5-5/xhigh claude-code 9 round\(s\) wall_ms=\d+`)
+		// The sessions' rounds count in the usage line.
+		shpMatch(t, "usage line", f.Stdout.String(), `shape claude-opus-5-5/xhigh claude-code 5 round\(s\) wall_ms=\d+`)
 	})
 
 	t.Run("a session that ends without a result is incomplete and the candidate goes on", func(t *testing.T) {

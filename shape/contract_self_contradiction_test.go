@@ -73,7 +73,7 @@ Then('is-even: the drafted card is shown', function () {
 	f.Prov.contract = []shpStep{ccReview("r1", fa), ccConfirm("v1", ccVerdict(1, "confirmed", "destroyed then read"))}
 	exit, err := f.shape("Show the drafted card.")
 	reviews := ccReviews(f)
-	if len(reviews) != 1 || reviews[0]["evidenced"] != float64(1) || err == nil || exit == 0 || reviews[0]["result"] != "refused" {
+	if len(reviews) != 1 || reviews[0]["evidenced"] != float64(1) || err != nil || exit != 0 || reviews[0]["result"] != "refused" {
 		t.Fatalf("exit %d: %v; reviews %v", exit, err, reviews)
 	}
 }

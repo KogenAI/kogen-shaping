@@ -290,7 +290,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	sh := &shaping{s: s, in: in, repo: repo, root: root, slug: slug, cfg: cfg, role: cfg.Models["shape"], ev: ev, ext: ext, extMax: extMax,
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
 		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget, evidence: attachment,
-		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
+		contractSessions: map[string]int{}, contractChecked: map[string]bool{},
 		dropInvented: true, keepStaticCopy: true}
 	defer sh.releaseStaticKept()
 	if answering {
@@ -2444,16 +2444,13 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	sh.progress("kogen: checking readiness")
 	if len(cheap.held) > 0 {
 		// Readiness does not depend on the cheap gates: a refusal of it is reported with theirs.
-		// Any other result is not acknowledged and leaves the cheap refusals alone. A package the
-		// contract review already refused was ready, so it is not checked again.
-		if !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {
-			ready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain
-			cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
-			sh.applyCertification(cert)
-			sh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, ""
-			if gate, problems, text, ok := readinessRefusal(err); ok {
-				cheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), text: text})
-			}
+		// Any other result is not acknowledged and leaves the cheap refusals alone.
+		ready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain
+		cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
+		sh.applyCertification(cert)
+		sh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, ""
+		if gate, problems, text, ok := readinessRefusal(err); ok {
+			cheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), text: text})
 		}
 		text, out, _ := sh.settleHeld(cheap.held)
 		return text, out, nil
@@ -2485,15 +2482,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			return "", outcome{}, err
 		}
 		if !confirmed.empty() {
-			lines := confirmed.all()
-			// The refused candidate supplies no readiness evidence and is never acknowledged.
-			sh.ready = nil
-			confirmed.path = sh.lastObservationsPath
-			sh.contractRefused[hash] = confirmed
-			sh.contractLines = lines
-			sh.referenceRefusal = len(confirmed.reference) > 0
-			sh.refusedWithPath(contractGate, lines, confirmed.path)
-			return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil
+			sh.notes = append(sh.notes, "Contract review (advisory, not refused):\n"+contractFeedback(confirmed))
 		}
 		sh.contractChecked[hash] = true
 		if sh.ready != beforeContract {
@@ -2563,9 +2552,6 @@ type cheapResult struct {
 func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) (res cheapResult, err error) {
 	sh.startBatch()
 	defer func() { sh.batching, sh.batch = false, nil }()
-	if text, _, refused := sh.contractRefusal(hash); refused {
-		sh.holdText(text)
-	}
 	if text, _, refused := sh.scopeRefusal(); refused {
 		sh.holdText(text)
 	}

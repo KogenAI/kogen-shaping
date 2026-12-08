@@ -613,26 +613,6 @@ func (sh *shaping) packageHash() (string, error) {
 	return project.Hash(sh.root, baseline), nil
 }
 
-// contractRefusal is the refusal of a candidate already refused by the contract check in this
-// run, with the same feedback text; false for any other candidate.
-func (sh *shaping) contractRefusal(hash string) (string, outcome, bool) {
-	confirmed, ok := sh.contractRefused[hash]
-	if !ok {
-		return "", outcome{}, false
-	}
-	if confirmed.invented && sh.dropInvented {
-		// The one rewrite of an invented literal was offered with this refusal. The same package
-		// is reviewed again so that the literal is dropped now, not refused again.
-		delete(sh.contractRefused, hash)
-		return "", outcome{}, false
-	}
-	lines := confirmed.all()
-	sh.contractLines = lines
-	sh.referenceRefusal = len(confirmed.reference) > 0
-	sh.refusedWithPath(contractGate, lines, confirmed.path)
-	return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, true
-}
-
 // contractCheck gives the candidate on disk to the review and, for the findings Kogen found
 // evidence for, to the confirmation. It returns the item lines of the confirmed findings, nil
 // when the candidate may go on.

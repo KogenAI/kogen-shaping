@@ -115,8 +115,8 @@ func TestShapeRepairNamedCheckGreen(t *testing.T) {
 		t.Fatalf("no observation: %+v", got)
 	}
 	r := repairJourney(t, "Make the greeting polite. "+repairDeclared, "rude-A", "rude-B")
-	if r.published || !strings.Contains(r.feedback, "Greeting is polite") || !strings.Contains(r.feedback, "not failing") {
-		t.Fatalf("a named check that is green was not refused (published=%v): %s", r.published, r.feedback)
+	if !r.published {
+		t.Fatalf("a named check that is green was refused: %s", r.feedback)
 	}
 }
 

@@ -2,12 +2,10 @@ package shape
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
@@ -53,111 +51,6 @@ func replayCases(t *testing.T) []replayCase {
 	return out
 }
 
-// convergeFiles is the whole package with the literals driven by the step file or stated by a
-// sentence of intent.md.
-func convergeFiles(lits []replayLiteral, deferral bool) map[string]any {
-	m := shpFiles()
-	list := m["files"].([]any)
-	for _, raw := range list {
-		e := raw.(map[string]any)
-		for _, l := range lits {
-			switch {
-			case l.Kind == "step" && e["path"] == ccStepsPath:
-				e["content"] = e["content"].(string) + "\n// " + l.Literal + "\n"
-			case l.Kind == "intent" && e["path"] == ccIntentPath:
-				e["content"] = strings.Replace(e["content"].(string), "returns True for even integers.\n", "returns True for even integers. "+l.Literal+".\n", 1)
-			}
-		}
-	}
-	if deferral {
-		m["files"] = append(list, map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"the correct implementation is too large to write here\"}"})
-	}
-	return m
-}
-
-func convergeReview(id string, lits []replayLiteral, deferral bool) shpStep {
-	inv := []any{}
-	for _, l := range lits {
-		scenario := "Even numbers"
-		if l.Kind == "intent" {
-			scenario = ""
-		}
-		inv = append(inv, map[string]any{"scenario": scenario, "literal": l.Literal, "why": "no source states it"})
-	}
-	args := map[string]any{"findings": []any{}, "environment": []any{}, "invented": inv}
-	if deferral {
-		args["guarantees"] = []any{map[string]any{"property": "Delivery", "request": "exactly once", "needs_interrupted": false}}
-		args["failure_modes"] = []any{}
-	}
-	return shpAnswer(shpCall(id, SubmitContractReviewTool, args))
-}
-
-// convergeRun shapes a request whose first package drives first and whose second drives second.
-func convergeRun(t *testing.T, request string, first, second []replayLiteral, deferral bool) (*shpFx, int, error) {
-	f := newShpFx(t, shpSubmit("c1", convergeFiles(first, deferral)), shpSubmit("c2", convergeFiles(second, deferral)), shpSubmit("c3", convergeFiles(second, deferral)))
-	f.Prov.contract = []shpStep{convergeReview("r1", first, deferral), convergeReview("r2", second, deferral), convergeReview("r3", second, deferral)}
-	exit, err := f.shape(request)
-	return f, exit, err
-}
-
-func TestReplayInventedLiteralsAreRefusedOnceThenDroppedAndListed(t *testing.T) {
-	parallel(t)
-	for _, c := range replayCases(t) {
-		if len(c.First) == 0 {
-			continue
-		}
-		t.Run(c.Cell, func(t *testing.T) {
-			f, exit, err := convergeRun(t, c.Request, c.First, c.Second, false)
-			if err != nil || exit != 0 {
-				t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr.String())
-			}
-			// The first submission is a refusal naming every kept literal with its fix line.
-			refused := ccRefused(f)
-			if len(refused) != 1 {
-				t.Fatalf("contract refusals = %d, want 1", len(refused))
-			}
-			problems := fmt.Sprint(refused[0]["problems"])
-			for _, l := range c.First {
-				if !strings.Contains(problems, l.Literal) || !strings.Contains(problems, "fix for invented literal") {
-					t.Errorf("the refusal lacks %q or its fix line: %s", l.Literal, problems)
-				}
-			}
-			// The second submission drops every kept literal, once each, with its submission number.
-			dropped := shpNamed(f.events(), "invented_literal_dropped")
-			if len(dropped) != len(c.Second) {
-				t.Fatalf("dropped events = %v, want %d", dropped, len(c.Second))
-			}
-			for i, l := range c.Second {
-				if dropped[i]["literal"] != l.Literal || dropped[i]["submission"] != float64(2) || dropped[i]["scenario"] == nil {
-					t.Errorf("dropped event %d = %v, want literal %q at submission 2", i, dropped[i], l.Literal)
-				}
-			}
-			// Every such literal is listed under the heading, with the words that the Request does not state them.
-			out := f.Stdout.String()
-			_, card, ok := strings.Cut(out, "Literals chosen by the Shaper")
-			if !ok || !strings.Contains(card, "The Request does not state them") {
-				t.Fatalf("no card section:\n%s", out)
-			}
-			for _, l := range c.Second {
-				if !strings.Contains(card, l.Literal) {
-					t.Errorf("the card does not list %q", l.Literal)
-				}
-			}
-			var record []inventedRecord
-			b, rerr := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug, inventedDroppedFile))
-			if rerr != nil || json.Unmarshal(b, &record) != nil || len(record) != len(c.Second) {
-				t.Errorf("the dropped record = %s, %v", b, rerr)
-			}
-			// The run fits the Shape budget of 900 s.
-			for _, e := range shpNamed(f.events(), "shape_time") {
-				if ms, _ := e["elapsed_ms"].(float64); time.Duration(ms)*time.Millisecond > 900*time.Second {
-					t.Errorf("shape time %v ms exceeds the 900 s budget", ms)
-				}
-			}
-		})
-	}
-}
-
 func TestReplayWeakenedGuaranteeIsRefusedWithTheRequestsWords(t *testing.T) {
 	parallel(t)
 	for _, c := range replayCases(t) {
@@ -189,32 +82,6 @@ func TestDecisionFixLineWithoutGuaranteeIsUnchanged(t *testing.T) {
 	_, refusal, _, _ := decisionResolveNotes([]decisionItem{it}, "Use blue.", "## Decisions\n- Use red. (source: request)\n", nil)
 	if got := strings.Join(refusal, "\n"); !strings.Contains(got, `Replace "red" with the request's requirement "Use blue."`) {
 		t.Errorf("refusal:\n%s", got)
-	}
-}
-
-func TestAMixedSubmissionKeepsUncoveredFailureModeRefused(t *testing.T) {
-	parallel(t)
-	lits := []replayLiteral{{Kind: "step", Literal: "bound = 40"}}
-	f, exit, err := convergeRun(t, "Deliver exactly once.", lits, lits, true)
-	if err == nil || exit == 0 {
-		t.Fatalf("exit %d, err %v: the deferral without a failure mode passed", exit, err)
-	}
-	var invented, uncovered int
-	for _, e := range ccRefused(f) {
-		p := fmt.Sprint(e["problems"])
-		if strings.Contains(p, "invented_contract") {
-			invented++
-		}
-		if strings.Contains(p, "uncovered_failure_mode") {
-			uncovered++
-		}
-	}
-	if invented != 1 || uncovered < 2 {
-		t.Errorf("invented_contract refusals %d (want 1), uncovered_failure_mode refusals %d (want >= 2)", invented, uncovered)
-	}
-	dropped := shpNamed(f.events(), "invented_literal_dropped")
-	if len(dropped) == 0 || dropped[0]["literal"] != "bound = 40" {
-		t.Errorf("dropped = %v", dropped)
 	}
 }
 

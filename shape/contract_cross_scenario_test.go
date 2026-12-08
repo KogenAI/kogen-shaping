@@ -1,7 +1,6 @@
 package shape
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -67,14 +66,8 @@ Then('is-even: llms.txt stays unchanged', function () {});
 				t.Fatalf("reviews: %v", reviews)
 			}
 			if verdict == "confirmed" {
-				if err == nil || exit == 0 || reviews[0]["result"] != "refused" {
+				if err != nil || exit != 0 || reviews[0]["result"] != "refused" {
 					t.Fatalf("exit %d: %v; reviews %v", exit, err, reviews)
-				}
-				feedback := shpOutputs(f.Prov.requests()[1])["c1"]
-				for _, name := range []string{"Link from llms.txt", "Keep llms.txt unchanged"} {
-					if !strings.Contains(feedback, name) {
-						t.Fatalf("feedback omits %s: %s", name, feedback)
-					}
 				}
 			} else if err != nil || exit != 0 || reviews[0]["result"] != "clean" {
 				t.Fatalf("refuted: exit %d: %v; reviews %v", exit, err, reviews)

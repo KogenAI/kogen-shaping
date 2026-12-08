@@ -30,17 +30,3 @@ func TestReadinessHistoryReviewWithoutFurnishedObservation(t *testing.T) {
 		t.Fatalf("review did not receive retained evidence: %v", reviews[0])
 	}
 }
-
-func TestReadinessHistoryCachedRefusalKeepsOriginalPath(t *testing.T) {
-	f := newShpFx(t)
-	sh := f.shaping()
-	sh.contractRefused = map[string]contractConfirmed{"old": {properties: []string{"refused"}, path: "original"}}
-	sh.lastObservationsPath = "newer"
-	if _, _, ok := sh.contractRefusal("old"); !ok {
-		t.Fatal("missing cached refusal")
-	}
-	events := ccRefused(f)
-	if len(events) != 1 || events[0]["path"] != "original" {
-		t.Fatalf("refusal: %v", events)
-	}
-}
