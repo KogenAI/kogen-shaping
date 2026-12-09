@@ -61,7 +61,7 @@ The Intent's files:
 1. `intent.md`, exactly in this shape:
 
 ```markdown
-# <Title: an imperative verb first, at most 50 characters, no final period; it becomes the commit subject>
+# <Title: an imperative verb first, at most 50 characters, last word is not an article, preposition or conjunction, no final period; it becomes the commit subject>
 
 Slug: <slug>
 Model: not applicable — <why the change has no meaningful state>

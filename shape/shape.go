@@ -2304,31 +2304,18 @@ func (sh *shaping) acceptFiles(ctx context.Context, submitted []proposedFile) (s
 			}
 		}
 	}
-	intent, _, err := project.CheckIntent(sh.root, sh.slug, sh.overlay())
-	if err != nil && (titleOnlyLint(err) || sh.retry.total >= 2*submissionRetryLimit-1 ||
-		(sh.retry.gate == "intent" && sh.priorInvalid >= submissionRetryLimit-1) || submissionRetryLimit == 1) {
-		if e, ok := sys.AsError(err); ok && e.Reason == "lint" && slices.ContainsFunc(e.Lines, func(line string) bool { return strings.HasPrefix(line, "title:") }) {
-			p := project.IntentMDPath(sh.slug)
-			before := sh.proposed[p]
-			if first, rest, found := strings.Cut(before, "\n"); strings.HasPrefix(first, "# ") {
-				original := strings.TrimPrefix(first, "# ")
-				if titleLength(strings.TrimSpace(original)) > 50 {
-					short := shortenTitle(original)
-					sh.proposed[p] = "# " + short
-					if found {
-						sh.proposed[p] += "\n" + rest
-					}
-					if err := sh.keepProposals(); err != nil {
-						return "", outcome{}, err
-					}
-					sh.ev.Record(map[string]any{"event": "title_shortened", "original": original, "title": short})
-					sh.bareProgress("kogen: shortened the title to 50 characters: " + short)
-					sh.notes = append(sh.notes, "the title was shortened to 50 characters: "+short+"; keep this title in later submissions")
-					intent, _, err = project.CheckIntent(sh.root, sh.slug, sh.overlay())
-				}
+	if draft, ok := sh.proposed[project.IntentMDPath(sh.slug)]; ok {
+		first, _, _ := strings.Cut(draft, "\n")
+		if strings.HasPrefix(first, "# ") {
+			if problems := titleProblems(strings.TrimSpace(strings.TrimPrefix(first, "# "))); len(problems) > 0 {
+				sh.refused("intent", problems)
+				return sh.invalidHead() + strings.Join(problems, "\n") +
+						"\nEarlier well-formed proposals are retained; submit only corrections.",
+					outcome{kind: outInvalid, problems: problems}, nil
 			}
 		}
 	}
+	intent, _, err := project.CheckIntent(sh.root, sh.slug, sh.overlay())
 	if err != nil {
 		e, ok := sys.AsError(err)
 		if !ok {
@@ -3344,29 +3331,24 @@ func titleLength(s string) int {
 	return n
 }
 
-// titleOnlyLint reports whether err is a lint failure whose lines all start with "title:".
-func titleOnlyLint(err error) bool {
-	e, ok := sys.AsError(err)
-	return ok && e.Reason == "lint" && len(e.Lines) > 0 && !slices.ContainsFunc(e.Lines, func(line string) bool { return !strings.HasPrefix(line, "title:") })
-}
-
-// shortenTitle cuts a title after the last whole word that fits in 50 characters and
-// removes trailing punctuation and spaces.
-func shortenTitle(title string) string {
-	r := []rune(title)
-	if len(r) > 50 {
-		cut := 50
-		if r[50] != ' ' {
-			for cut > 0 && r[cut-1] != ' ' {
-				cut--
-			}
-			if cut == 0 {
-				cut = 50
-			}
-		}
-		r = r[:cut]
+// titleProblems checks submitted titles without changing them.
+func titleProblems(title string) []string {
+	var problems []string
+	const repair = "use a complete imperative phrase of at most 50 characters"
+	if titleLength(title) > 50 {
+		problems = append(problems, "title: exceeds the 50 characters limit; "+repair)
 	}
-	return strings.TrimRightFunc(string(r), func(c rune) bool { return unicode.IsSpace(c) || unicode.IsPunct(c) })
+	words := strings.Fields(strings.TrimRightFunc(title, unicode.IsPunct))
+	if len(words) > 0 {
+		last := strings.ToLower(words[len(words)-1])
+		switch last {
+		case "the", "a", "an", "of", "in", "on", "to", "for", "with", "and", "or", "but",
+			"at", "by", "from", "into", "about", "as", "over", "under", "between", "through",
+			"without", "within", "against", "nor", "so", "yet", "if", "while", "because":
+			problems = append(problems, fmt.Sprintf("title: ends with %q, an article, preposition or conjunction (50 characters limit); %s", last, repair))
+		}
+	}
+	return problems
 }
 
 // submissionRetryLimit is the fixed budget of invalid submissions.

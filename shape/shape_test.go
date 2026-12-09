@@ -1097,19 +1097,6 @@ func TestShapeRecordsEachRefusedSubmissionWithItsGate(t *testing.T) {
 	}
 }
 
-func TestShortenTitle(t *testing.T) {
-	parallel(t)
-	for in, want := range map[string]string{
-		"Add an is-even check for integers and also reject, every string": "Add an is-even check for integers and also reject",
-		"Add an is-even check for integers and also reject every string":  "Add an is-even check for integers and also reject",
-		"Add an is-even check for integers and also rejection of strings": "Add an is-even check for integers and also",
-	} {
-		if got := shortenTitle(in); got != want {
-			t.Errorf("shortenTitle(%q) = %q", in, got)
-		}
-	}
-}
-
 // shpTitled is shpFiles with another title and, when extra is set, the given Decisions line instead.
 func shpTitled(title, decision string) map[string]any {
 	files := shpFiles()
@@ -1121,142 +1108,30 @@ func shpTitled(title, decision string) map[string]any {
 	return files
 }
 
-func TestShapeShortensATooLongTitleAtOnce(t *testing.T) {
+func TestTitleProblems(t *testing.T) {
 	parallel(t)
-	const long = "Add an is-even check for integers and also reject all"
-	const short = "Add an is-even check for integers and also reject"
-	progressLine := "kogen: shortened the title to 50 characters: " + short
-	t.Run("title-only lint", func(t *testing.T) {
-		parallel(t)
-		f := newShpFx(t, shpSubmit("c1", shpTitled(long, "")))
-		f.setReport("PASSED", 0)
-		if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
-			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stdout)
+	for _, title := range []string{
+		"Add an is-even check", "Explain the already-shaped Intent refusal",
+		strings.Repeat("x", 49), strings.Repeat("x", 50),
+	} {
+		if got := titleProblems(title); len(got) != 0 {
+			t.Errorf("titleProblems(%q) = %v", title, got)
 		}
-		shpEq(t, "title", strings.SplitN(f.read(".kogen/intents/is-even/intent.md"), "\n", 2)[0], "# "+short)
-		events := shpNamed(f.events(), "title_shortened")
-		shpEq(t, "events", len(events), 1)
-		shpEq(t, "original", events[0]["original"], any(long))
-		shpEq(t, "title", events[0]["title"], any(short))
-		shpEq(t, "refused", strings.Join(shpRefused(f), " "), "")
-		shpEq(t, "progress lines", strings.Count(f.Stderr.String(), progressLine+"\n"), 1)
-	})
-	t.Run("later gate refused", func(t *testing.T) {
-		parallel(t)
-		decision := "- Zero is even. (evidence: nothing/here.rb) (source: request)"
-		f := newShpFx(t, shpSubmit("c1", shpTitled(long, decision)), shpSubmit("c2", shpFiles()))
-		f.setReport("PASSED", 0)
-		if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
-			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stdout)
+	}
+	check := func(title, detail string) {
+		t.Helper()
+		got := titleProblems(title)
+		if len(got) != 1 || !strings.HasPrefix(got[0], "title:") ||
+			!strings.Contains(got[0], detail) || !strings.Contains(got[0], "50 characters") ||
+			!strings.Contains(got[0], "complete imperative phrase of at most 50 characters") {
+			t.Errorf("titleProblems(%q) = %v", title, got)
 		}
-		out := shpOutputs(f.Prov.requests()[1])["c1"]
-		prefix := "note:\nthe title was shortened to 50 characters: " + short + "; keep this title in later submissions\n"
-		if !strings.HasPrefix(out, prefix) {
-			t.Fatalf("submission output lacks title note prefix: %s", out)
-		}
-		shpEq(t, "refused", strings.Join(shpRefused(f), " "), "1:decision_evidence")
-	})
-	t.Run("red round with only the note is accepted", func(t *testing.T) {
-		parallel(t)
-		f := newShpFx(t)
-		stateDir := filepath.Join(f.Root, ".kogen/local/shaping", shpSlug)
-		ev, err := NewEvidence(stateDir, shpSlug)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ev.Finish()
-		cfg, err := project.LoadConfig(f.Root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cache := verify.NewBuildCache()
-		defer cache.Close()
-		rd := &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg, Tools: fixtureTools(f.S), Evidence: ev, BoundShapeAcceptance: true, Cache: cache}
-		sh := &shaping{s: f.S, repo: f.Repo, root: f.Root, slug: shpSlug, cfg: cfg, role: cfg.Models["shape"], ev: ev, rd: rd, client: f.Client, stateDir: stateDir,
-			originals: map[string]original{}, proposed: map[string]string{}, ledger: &decisionLedger{}, round: 1,
-			contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
-			dropInvented: true, keepStaticCopy: true, request: "Add calc.is_even(n).", inspected: true}
-		first, out, err := sh.submit(context.Background(), shpFiles())
-		if err != nil || out.kind != outObservations {
-			t.Fatalf("first submit: %q, %v, %v", first, out.kind, err)
-		}
-		reply, out, err := sh.submit(context.Background(), shpTitled(long, ""))
-		if err != nil || out.kind != outReady {
-			t.Fatalf("second submit: %q, %v, %v", reply, out.kind, err)
-		}
-		want := "note:\nthe title was shortened to 50 characters: " + short + "; keep this title in later submissions\naccepted: the Intent is ready"
-		if !strings.HasPrefix(reply, want) {
-			t.Fatalf("submission reply = %q, want prefix %q", reply, want)
-		}
-	})
-	t.Run("another problem remains", func(t *testing.T) {
-		parallel(t)
-		unsourced := shpTitled(long, "- Non-integers raise TypeError.")
-		f := newShpFx(t, shpSubmit("c1", unsourced), shpSubmit("c2", unsourced), shpSubmit("c3", unsourced))
-		f.setReport("PASSED", 0)
-		_, err := f.shape("Add calc.is_even(n).")
-		shpWantError(t, err, "shape", "invalid_output", "", 1)
-		shpEq(t, "events", len(shpNamed(f.events(), "title_shortened")), 1)
-		shapeAbsent(t, f)
-		for _, id := range []string{"c1", "c2"} {
-			out := shpOutputs(f.Prov.requests()[map[string]int{"c1": 1, "c2": 2}[id]])[id]
-			shpContains(t, "feedback "+id, out, "title:")
-			shpContains(t, "feedback "+id, out, "decisions:")
-			if strings.Contains(out, "the title was shortened") {
-				t.Fatalf("unexpected title note before shortening: %s", out)
-			}
-		}
-		retained := f.read(".kogen/local/shaping/is-even/proposed/.kogen/intents/is-even/intent.md")
-		original := unsourced["files"].([]any)[0].(map[string]any)["content"].(string)
-		shpEq(t, "retained", retained, strings.Replace(original, "# "+long+"\n", "# "+short+"\n", 1))
-		refusals := shpNamed(f.events(), "submission_refused")
-		last := fmt.Sprint(refusals[len(refusals)-1]["problems"])
-		if strings.Contains(last, "title:") || !strings.Contains(last, "decisions:") {
-			t.Fatalf("final refusal must report current problems, got %s", last)
-		}
-		shpEq(t, "refused", strings.Join(shpRefused(f), " "), "1:intent 2:intent 3:intent")
-		shpEq(t, "progress lines", strings.Count(f.Stderr.String(), progressLine+"\n"), 1)
-	})
-	t.Run("fifty characters", func(t *testing.T) {
-		parallel(t)
-		decision := "- Zero is even. (evidence: nothing/here.rb) (source: request)"
-		f := newShpFx(t, shpSubmit("c1", shpTitled(short, decision)), shpSubmit("c2", shpTitled(short, "")))
-		f.setReport("PASSED", 0)
-		if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
-			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stdout)
-		}
-		shpEq(t, "title", strings.SplitN(f.read(".kogen/intents/is-even/intent.md"), "\n", 2)[0], "# "+short)
-		shpEq(t, "events", len(shpNamed(f.events(), "title_shortened")), 0)
-		shpEq(t, "progress", strings.Contains(f.Stderr.String(), "shortened the title"), false)
-		out := shpOutputs(f.Prov.requests()[1])["c1"]
-		if out == "" || strings.Contains(out, "the title was shortened") {
-			t.Fatalf("expected refusal without title note: %s", out)
-		}
-	})
-	t.Run("short title with trailing whitespace and a period", func(t *testing.T) {
-		parallel(t)
-		title := strings.Repeat("a", 49) + ".  "
-		proposal := shpTitled(title, "")
-		f := newShpFx(t, shpSubmit("c1", proposal), shpSubmit("c2", proposal), shpSubmit("c3", proposal))
-		_, err := f.shape("Add calc.is_even(n).")
-		shpWantError(t, err, "shape", "invalid_output", "", 1)
-		shapeAbsent(t, f)
-		shpEq(t, "events", len(shpNamed(f.events(), "title_shortened")), 0)
-		retained := f.read(".kogen/local/shaping/is-even/proposed/.kogen/intents/is-even/intent.md")
-		shpEq(t, "title", strings.SplitN(retained, "\n", 2)[0], "# "+title)
-	})
-	t.Run("short title with combining marks and a period", func(t *testing.T) {
-		parallel(t)
-		title := strings.Repeat("e\u0301", 30) + "."
-		proposal := shpTitled(title, "")
-		f := newShpFx(t, shpSubmit("c1", proposal), shpSubmit("c2", proposal), shpSubmit("c3", proposal))
-		_, err := f.shape("Add calc.is_even(n).")
-		shpWantError(t, err, "shape", "invalid_output", "", 1)
-		shapeAbsent(t, f)
-		shpEq(t, "events", len(shpNamed(f.events(), "title_shortened")), 0)
-		retained := f.read(".kogen/local/shaping/is-even/proposed/.kogen/intents/is-even/intent.md")
-		shpEq(t, "title", strings.SplitN(retained, "\n", 2)[0], "# "+title)
-	})
+	}
+	check(strings.Repeat("x", 51), "exceeds")
+	for _, word := range strings.Fields("the a an of in on to for with and or but at by from into about as over under between through without within against nor so yet if while because") {
+		check("Add support "+word, word)
+		check("Add support "+strings.ToUpper(word)+"?!", word)
+	}
 }
 
 var probeHomeCount = regexp.MustCompile(`(?m)^home-count-begin\n[ \t]*(\d+)[ \t]*\nhome-count-end$`)

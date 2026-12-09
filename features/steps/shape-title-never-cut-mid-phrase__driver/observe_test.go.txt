@@ -1,0 +1,60 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// This supplied harness replays recorded planner replies that carry one title each; it is not a test the implementation must invent.
+func TestTitleReplayObservation(t *testing.T) {
+	const long = "Explain the model-free recheck refusal in the planner prompt so readers see this"
+	const valid = "Add an is-even check"
+	replay := func(titles ...string) map[string]any {
+		var steps []shpStep
+		for i, title := range titles {
+			steps = append(steps, shpSubmit("c"+string(rune('1'+i)), shpTitled(title, "")))
+		}
+		f := newShpFx(t, steps...)
+		f.setReport("PASSED", 0)
+		exit, err := f.shape("Add calc.is_even(n).")
+		out := map[string]any{"exit": exit, "requests": len(f.Prov.requests()), "errorReason": "", "refusals": len(shpNamed(f.events(), "submission_refused")), "firstOutput": "", "title": "", "retainedTitle": ""}
+		if e, ok := sys.AsError(err); ok {
+			out["errorReason"] = e.Class + "/" + e.Reason
+		} else if err != nil {
+			out["errorReason"] = err.Error()
+		}
+		if reqs := f.Prov.requests(); len(reqs) > 1 {
+			out["firstOutput"] = shpOutputs(reqs[1])["c1"]
+		}
+		for _, rel := range []string{".kogen/intents/is-even/intent.md"} {
+			if f.exists(rel) {
+				out["title"], _, _ = strings.Cut(strings.TrimPrefix(f.read(rel), "# "), "\n")
+			}
+		}
+		if rel := ".kogen/local/shaping/is-even/proposed/.kogen/intents/is-even/intent.md"; f.exists(rel) {
+			out["retainedTitle"], _, _ = strings.Cut(strings.TrimPrefix(f.read(rel), "# "), "\n")
+		}
+		return out
+	}
+	out := map[string]any{
+		"long":      long,
+		"valid":     valid,
+		"longCase":  replay(long, valid),
+		"exhausted": replay(long, long, long),
+		"noun":      replay("Explain the already-shaped Intent refusal"),
+		"the":       replay("Explain the already-shaped Intent refusal in the", valid),
+		"of":        replay("Add a check for the sum of", valid),
+		"and":       replay("Add an is-even check and", valid),
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("TITLE_REPLAY_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
