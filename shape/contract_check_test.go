@@ -48,6 +48,101 @@ func ccFinding() contractFinding {
 	}
 }
 
+func TestContractKeyIgnoresOtherFiles(t *testing.T) {
+	parallel(t)
+	root := t.TempDir()
+	sh := &shaping{root: root, slug: shpSlug}
+	dir := filepath.Join(root, project.IntentDir(shpSlug))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := func() string {
+		t.Helper()
+		got, err := sh.contractKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	write("intent.md", "ab")
+	write("acceptance.feature", "c")
+	original := key()
+	for _, name := range []string{"steps.js", "model.qnt", "controls.json"} {
+		write(name, "changed")
+		if key() != original {
+			t.Fatalf("%s changed contract key", name)
+		}
+	}
+	write("intent.md", "a")
+	if key() == original {
+		t.Fatal("Intent edit did not change key")
+	}
+	write("acceptance.feature", "bc")
+	if key() == original {
+		t.Fatal("length boundaries did not change key")
+	}
+	write("intent.md", "ab")
+	if key() == original {
+		t.Fatal("feature edit did not change key")
+	}
+}
+
+func TestContractReviewReusedOnStepEdit(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t, shpSubmit("c1", shpFiles()),
+		shpSubmit("c2", map[string]any{"files": []any{map[string]any{"path": ccStepsPath, "content": shpSteps + "\n// step correction\n"}}}),
+		ccIntentOnly("c3"))
+	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
+		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+	}
+	if got := strings.Join(ccKinds(f), ","); got != "shaper,review,shaper,shaper" {
+		t.Fatalf("requests %s", got)
+	}
+	reqs := f.Prov.requests()
+	shpContains(t, "fresh readiness after step edit", shpOutputs(reqs[2])["c2"], "Readiness observations")
+	observations, _ := filepath.Glob(filepath.Join(f.Root, ".kogen/local/shaping/is-even/observations-*.txt"))
+	if len(observations) != 2 {
+		t.Fatalf("readiness wrote %v", observations)
+	}
+}
+
+func TestContractReviewRerunsOnIntentEdit(t *testing.T) {
+	for _, path := range []string{ccIntentPath, ccFeaturePath} {
+		t.Run(path, func(t *testing.T) {
+			parallel(t)
+			intent, feature := shpScopedIntentMD, shpFeature
+			if path == ccIntentPath {
+				intent += "\nNothing else changes.\n"
+			} else {
+				feature = ccCorrectedFeature
+			}
+			content := intent
+			if path == ccFeaturePath {
+				content = feature
+			}
+			f := newShpFx(t, shpSubmit("c1", shpFiles()),
+				shpSubmit("c2", map[string]any{"files": []any{map[string]any{"path": path, "content": content}}}),
+				shpSubmit("c3", map[string]any{"files": []any{map[string]any{"path": ccIntentPath, "content": intent}}}))
+			if path == ccFeaturePath {
+				f.setFeatureReport("corrected-report", feature, "FAILED", 1)
+			}
+			if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
+				t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+			}
+			if got := strings.Join(ccKinds(f), ","); got != "shaper,review,shaper,review,shaper" {
+				t.Fatalf("requests %s", got)
+			}
+			shpContains(t, "fresh readiness after contract edit", shpOutputs(f.Prov.requests()[2])["c2"], "Readiness observations")
+		})
+	}
+}
+
 func TestContractEvidenceRule(t *testing.T) {
 	parallel(t)
 	cases := []struct {

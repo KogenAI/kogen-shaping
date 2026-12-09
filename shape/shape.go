@@ -955,7 +955,7 @@ type shaping struct {
 	contractUsage    provider.Usage               // the native contract review and confirmation calls' tokens
 	contractRounds   int                          // the external contract review and confirmation sessions' rounds
 	contractSessions map[string]int               // external sessions started per kind (review, confirmation)
-	contractChecked  map[string]bool              // package hashes checked without a refusal
+	contractChecked  map[string]bool              // contract keys checked without a refusal
 	contractRefused  map[string]contractConfirmed // package hash to the item lines of its refusal
 	contractLines    []string                     // the item lines of the last contract refusal
 
@@ -2468,7 +2468,11 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	if err != nil {
 		return "", outcome{}, err
 	}
-	if sh.lastFresh && !sh.contractChecked[hash] {
+	key, err := sh.contractKey()
+	if err != nil {
+		return "", outcome{}, err
+	}
+	if sh.lastFresh && !sh.contractChecked[key] {
 		beforeContract := sh.ready
 		var confirmed contractConfirmed
 		if err := sh.ev.Timed("contract", func() (err error) {
@@ -2495,7 +2499,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			sh.refusedWithPath(contractGate, lines, confirmed.path)
 			return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil
 		}
-		sh.contractChecked[hash] = true
+		sh.contractChecked[key] = true
 		if sh.ready != beforeContract {
 			if sh.ready.Failures() {
 				reference := filepath.Join(sh.root, sh.lastObservationsPath)
@@ -2506,10 +2510,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		}
 	}
 	// Accept red readiness with a passed contract and only advisory notes without a resubmit.
-	if result.kind == outObservations && sh.contractChecked[hash] && len(sh.notes) > 0 {
+	if result.kind == outObservations && sh.contractChecked[key] && len(sh.notes) > 0 {
 		return "accepted: the Intent is ready", outcome{kind: outReady}, nil
 	}
-	if result.kind == outObservations && sh.contractChecked[hash] {
+	if result.kind == outObservations && sh.contractChecked[key] {
 		sh.readinessReview = &readinessReview{ready: sh.ready, packageHash: hash, evidenceHash: evidenceHash}
 	}
 	return text, result, nil

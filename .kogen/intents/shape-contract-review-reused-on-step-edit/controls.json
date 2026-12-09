@@ -1,0 +1,47 @@
+{
+ "correct": {
+  "files": {
+   "shape/contract.go": {
+    "patch": "diff --git a/shape/contract.go b/shape/contract.go\nindex 3b022eb..26e0be8 100644\n--- a/shape/contract.go\n+++ b/shape/contract.go\n@@ -2,6 +2,8 @@ package shape\n \n import (\n \t\"context\"\n+\t\"crypto/sha256\"\n+\t\"encoding/hex\"\n \t\"encoding/json\"\n \t\"fmt\"\n \t\"os\"\n@@ -613,6 +615,23 @@ func (sh *shaping) packageHash() (string, error) {\n \treturn project.Hash(sh.root, baseline), nil\n }\n \n+// contractKey is the key of the contract review result: a digest of the Intent text and the\n+// acceptance feature on disk, the two files the review reads. A step file, a model, controls.json\n+// or any other file of the package does not change it.\n+func (sh *shaping) contractKey() (string, error) {\n+\tintent, err := os.ReadFile(filepath.Join(sh.root, project.IntentMDPath(sh.slug)))\n+\tif err != nil {\n+\t\treturn \"\", err\n+\t}\n+\tfeature, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))\n+\tif err != nil {\n+\t\treturn \"\", err\n+\t}\n+\th := sha256.New()\n+\tfmt.Fprintf(h, \"%d\\n%s\\n%d\\n%s\", len(intent), intent, len(feature), feature)\n+\treturn hex.EncodeToString(h.Sum(nil)), nil\n+}\n+\n // contractRefusal is the refusal of a candidate already refused by the contract check in this\n // run, with the same feedback text; false for any other candidate.\n func (sh *shaping) contractRefusal(hash string) (string, outcome, bool) {\n"
+   },
+   "shape/shape.go": {
+    "patch": "diff --git a/shape/shape.go b/shape/shape.go\nindex 3f1ee30..f9c137e 100644\n--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2441,6 +2441,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \tif hash, err = sh.packageHash(); err != nil {\n \t\treturn \"\", outcome{}, err\n \t}\n+\tkey, err := sh.contractKey()\n+\tif err != nil {\n+\t\treturn \"\", outcome{}, err\n+\t}\n \tsh.progress(\"kogen: checking readiness\")\n \tif len(cheap.held) > 0 {\n \t\t// Readiness does not depend on the cheap gates: a refusal of it is reported with theirs.\n@@ -2468,7 +2472,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \tif err != nil {\n \t\treturn \"\", outcome{}, err\n \t}\n-\tif sh.lastFresh && !sh.contractChecked[hash] {\n+\tif sh.lastFresh && !sh.contractChecked[key] {\n \t\tbeforeContract := sh.ready\n \t\tvar confirmed contractConfirmed\n \t\tif err := sh.ev.Timed(\"contract\", func() (err error) {\n@@ -2495,7 +2499,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\tsh.refusedWithPath(contractGate, lines, confirmed.path)\n \t\t\treturn contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil\n \t\t}\n-\t\tsh.contractChecked[hash] = true\n+\t\tsh.contractChecked[key] = true\n \t\tif sh.ready != beforeContract {\n \t\t\tif sh.ready.Failures() {\n \t\t\t\treference := filepath.Join(sh.root, sh.lastObservationsPath)\n@@ -2506,10 +2510,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t}\n \t}\n \t// Accept red readiness with a passed contract and only advisory notes without a resubmit.\n-\tif result.kind == outObservations && sh.contractChecked[hash] && len(sh.notes) > 0 {\n+\tif result.kind == outObservations && sh.contractChecked[key] && len(sh.notes) > 0 {\n \t\treturn \"accepted: the Intent is ready\", outcome{kind: outReady}, nil\n \t}\n-\tif result.kind == outObservations && sh.contractChecked[hash] {\n+\tif result.kind == outObservations && sh.contractChecked[key] {\n \t\tsh.readinessReview = &readinessReview{ready: sh.ready, packageHash: hash, evidenceHash: evidenceHash}\n \t}\n \treturn text, result, nil\n"
+   },
+   "shape/refine.go": {
+    "patch": "diff --git a/shape/refine.go b/shape/refine.go\nindex a053b7b..bba119f 100644\n--- a/shape/refine.go\n+++ b/shape/refine.go\n@@ -1454,6 +1454,10 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string\n \tif err != nil {\n \t\treturn \"\", refineOutcome{}, err\n \t}\n+\tkey, err := checks.contractKey()\n+\tif err != nil {\n+\t\treturn \"\", refineOutcome{}, err\n+\t}\n \tif confirmed, ok := checks.contractRefused[hash]; ok {\n \t\treturn r.refused(attempt, contractGate, contractFeedback(confirmed))\n \t}\n@@ -1535,7 +1539,7 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string\n \t\t\treturn \"\", refineOutcome{}, err\n \t\t}\n \t}\n-\tif !acknowledged && !checks.contractChecked[hash] {\n+\tif !acknowledged && !checks.contractChecked[key] {\n \t\tchecks.ready = ready\n \t\tsource, err := r.contractReviewSource()\n \t\tif err != nil {\n@@ -1553,7 +1557,7 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string\n \t\t\tchecks.contractRefused[hash] = confirmed\n \t\t\treturn r.refused(attempt, contractGate, contractFeedback(confirmed))\n \t\t}\n-\t\tchecks.contractChecked[hash] = true\n+\t\tchecks.contractChecked[key] = true\n \t}\n \tif !acknowledged && ready.Failures() {\n \t\treference := filepath.Join(r.evidence, fmt.Sprintf(\"observations-%d.txt\", attempt))\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "key is the whole package hash",
+   "scenario": "A maintainer submits a second round that changes only a step file",
+   "step": "And shape-contract-review-reused-on-step-edit: round 2 ran no contract review",
+   "files": {
+    "shape/contract.go": {
+     "patch": "--- a/shape/contract.go\n+++ b/shape/contract.go\n@@ -2,8 +2,6 @@\n \n import (\n \t\"context\"\n-\t\"crypto/sha256\"\n-\t\"encoding/hex\"\n \t\"encoding/json\"\n \t\"fmt\"\n \t\"os\"\n@@ -619,17 +617,7 @@\n // acceptance feature on disk, the two files the review reads. A step file, a model, controls.json\n // or any other file of the package does not change it.\n func (sh *shaping) contractKey() (string, error) {\n-\tintent, err := os.ReadFile(filepath.Join(sh.root, project.IntentMDPath(sh.slug)))\n-\tif err != nil {\n-\t\treturn \"\", err\n-\t}\n-\tfeature, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))\n-\tif err != nil {\n-\t\treturn \"\", err\n-\t}\n-\th := sha256.New()\n-\tfmt.Fprintf(h, \"%d\\n%s\\n%d\\n%s\", len(intent), intent, len(feature), feature)\n-\treturn hex.EncodeToString(h.Sum(nil)), nil\n+\treturn sh.packageHash()\n }\n \n // contractRefusal is the refusal of a candidate already refused by the contract check in this\n"
+    }
+   }
+  },
+  {
+   "name": "key ignores the Intent text",
+   "scenario": "A maintainer submits a second round that changes the Intent text",
+   "step": "And shape-contract-review-reused-on-step-edit: round 2 ran a contract review",
+   "files": {
+    "shape/contract.go": {
+     "patch": "--- a/shape/contract.go\n+++ b/shape/contract.go\n@@ -619,16 +619,12 @@\n // acceptance feature on disk, the two files the review reads. A step file, a model, controls.json\n // or any other file of the package does not change it.\n func (sh *shaping) contractKey() (string, error) {\n-\tintent, err := os.ReadFile(filepath.Join(sh.root, project.IntentMDPath(sh.slug)))\n-\tif err != nil {\n-\t\treturn \"\", err\n-\t}\n \tfeature, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))\n \tif err != nil {\n \t\treturn \"\", err\n \t}\n \th := sha256.New()\n-\tfmt.Fprintf(h, \"%d\\n%s\\n%d\\n%s\", len(intent), intent, len(feature), feature)\n+\tfmt.Fprintf(h, \"%d\\n%s\", len(feature), feature)\n \treturn hex.EncodeToString(h.Sum(nil)), nil\n }\n \n"
+    }
+   }
+  },
+  {
+   "name": "identical refused package is reviewed again",
+   "scenario": "A maintainer submits a package identical to one the contract gate refused",
+   "step": "And shape-contract-review-reused-on-step-edit: round 2 ran no contract review",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2568,9 +2568,6 @@\n func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) (res cheapResult, err error) {\n \tsh.startBatch()\n \tdefer func() { sh.batching, sh.batch = false, nil }()\n-\tif text, _, refused := sh.contractRefusal(hash); refused {\n-\t\tsh.holdText(text)\n-\t}\n \tif text, _, refused := sh.scopeRefusal(); refused {\n \t\tsh.holdText(text)\n \t}\n"
+    }
+   }
+  }
+ ]
+}

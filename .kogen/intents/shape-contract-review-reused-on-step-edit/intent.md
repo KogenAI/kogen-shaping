@@ -1,0 +1,44 @@
+# Reuse the contract review on a step-only edit
+
+Slug: shape-contract-review-reused-on-step-edit
+Model: not applicable — the change swaps the key of one in-memory lookup inside a single Shape or Refine session, with no durable state
+Acceptance:
+- .kogen/intents/shape-contract-review-reused-on-step-edit/acceptance.feature
+- features/steps/shape-contract-review-reused-on-step-edit__steps.js
+- features/steps/shape-contract-review-reused-on-step-edit__driver/harness_test.go.txt
+
+The contract review result is cached by the hash of the whole package, so a one-line step fix reruns the review although the review reads only the Intent and the feature. This change keys that result by the Intent text and the acceptance feature only.
+
+In shape/contract.go the Build adds a contract key: a digest made from the bytes of the candidate's intent.md and acceptance.feature on disk and nothing else. In shape/shape.go checkSubmission uses that key, in place of the package hash, for the contract review gate (the `!sh.contractChecked[...]` test that decides whether the review runs), for the contract-checked record (`sh.contractChecked[...] = true`) and for the accepted-observations check (the two `result.kind == outObservations && sh.contractChecked[...]` tests, one of which records the readiness review). In shape/refine.go Refine's check uses the same key for its contract-checked test and record. A second round that changes only a step file (or any file other than intent.md and acceptance.feature) therefore runs no new contract review; a round that changes the Intent text or the feature runs it again.
+
+Nothing else changes. Readiness, the cheap gates (review scope, carried decisions, decision evidence, step self-check, static checks, decision, literal and example checks) and every other gate still run on every submission, because they stay keyed as they are today. The package hash stays the key of the contract refusal: a package identical to one the contract gate refused is refused at once with the same feedback and no new review. No file, flag, setting or environment variable is added, and the key is never persisted.
+
+## Decisions
+- The contract key is a digest of the intent.md bytes and the acceptance.feature bytes on disk, each length-prefixed, and of no other file; it is computed after fixers ran, from the files the review itself reads. A change of a step file, model.qnt or controls.json does not change it; a change of either of the two files does. (constraint: the key is made from the Intent text and the acceptance feature only) (evidence: shape/contract.go; shape/shape.go) (source: request)
+- checkSubmission and Refine's check use the contract key for the contract review gate, the contract-checked record and the accepted-observations check, and no other key. The readiness review reuse record keeps the package hash it carries today, so an unchanged-package acknowledgment is still reused only for an identical package. (constraint: the readiness and the cheap gates still rerun on every edit) (evidence: shape/shape.go; shape/refine.go) (source: request)
+- A package identical to one the contract gate refused is refused at once without a new review. The refusal record stays keyed by the package hash, so only an identical package is refused at once; a package that changes any file, a step file included, is not refused at once and gets the review again unless an earlier review of the same Intent text and feature passed. (constraint: a refused package is still refused at once when it comes back identical) (evidence: shape/contract.go; shape/shape.go; shape/refine.go; shape/contract_check_test.go) (assumption: the request asks only that an identical refused package is refused at once; confirm that a refused package whose only change is a step file is reviewed again) (source: request)
+- The wrong-implementation controls check runs inside the same gate as the contract review (checkSubmission calls it right after contractCheck), so a round skipped by the key also skips it; the submission-level controls run cap check runs on every submission as before. This is an open limit of the request's design, stated beside the guarantee and not a weakening of it. (evidence: shape/shape.go; shape/controls.go) (assumption: confirm that a step-only or controls.json-only edit after a passed review may skip the wrong-implementation controls run together with the review) (source: request)
+- Acceptance drives a whole native Shape session of the existing fixture project with its scripted provider, one submission per round, through one overlay-only Go test file that never exists in the repository, and counts the contract review requests per round from the provider's request log. The fixture accept.sh is the readiness stub. (evidence: shape/helper_test.go; shape/contract_check_test.go; features/steps/shape-readiness-observation-reused-by-candidate__steps.js) (source: request)
+- The contract key is a digest of the intent.md bytes and the acceptance.feature bytes on disk (length-prefixed) and of no other file. (decision: D1, round 1) (constraint: the key is made from the Intent text and the acceptance feature only) (evidence: shape/contract.go; shape/shape.go) (source: request)
+- checkSubmission and Refine's check use the contract key for the contract review gate, the contract-checked record and the accepted-observations check; the readiness review record keeps the package hash. (decision: D2, round 1) (constraint: the readiness and the cheap gates still rerun on every edit) (evidence: shape/shape.go; shape/refine.go) (source: request)
+- A package identical to one the contract gate refused is refused at once without a new review; the refusal record stays keyed by the package hash. (decision: D3, round 1) (constraint: a refused package is still refused at once when it comes back identical) (evidence: shape/contract.go; shape/shape.go; shape/refine.go; shape/contract_check_test.go) (assumption: The request asks only that an identical refused package is refused at once; a refused package whose only change is a step file is reviewed again.) (source: request)
+- The wrong-implementation controls check runs inside the same gate as the contract review, so a round skipped by the key also skips it. (decision: D4, round 1) (evidence: shape/shape.go; shape/controls.go) (assumption: Confirm a step-only or controls.json-only edit after a passed review may skip the wrong-implementation controls run with the review.) (source: request)
+- Acceptance drives a whole native Shape session of the fixture project with the scripted provider through an overlay-only Go test file and counts contract review requests per round. (decision: D5, round 1) (evidence: shape/helper_test.go; shape/contract_check_test.go; features/steps/shape-readiness-observation-reused-by-candidate__steps.js) (source: request)
+
+## Source comparison
+- Acceptance 1 (a second round that changes only a step file runs no new contract review): addressed by scenario "A maintainer submits a second round that changes only a step file"; it fails on the unchanged tree at the step that expects no review in round 2.
+- Acceptance 2 (a second round that changes the Intent text runs the contract review again): addressed by scenario "A maintainer submits a second round that changes the Intent text"; it keeps today's behavior and tells the requested key from a key that ignores the Intent text.
+- Acceptance 3 (a package identical to one the contract gate refused is refused at once without a new review): addressed by scenario "A maintainer submits a package identical to one the contract gate refused"; it keeps today's behavior.
+- The readiness and the cheap gates rerun on every edit: addressed by D2 and by the "round 2 gave fresh readiness observations" step of scenarios 1 and 2.
+- The use in shape/shape.go (gate, record, accepted-observations check) and shape/refine.go (contract check): addressed by D1 and D2; scenarios observe Shape, and Refine's two lines are changed the same way.
+- Collection scaling: not applicable, one review lookup per round and no operation over a growing collection of records.
+
+## Tests
+- The contract key depends on the intent.md and acceptance.feature bytes only: TestContractKeyIgnoresOtherFiles (unit)
+- A second round that changes only a step file runs no new contract review and reruns readiness: TestContractReviewReusedOnStepEdit (integration)
+- A second round that changes the Intent text or the feature runs the contract review again: TestContractReviewRerunsOnIntentEdit (integration)
+- An identical package the contract gate refused is refused at once with no new review: the existing TestContractCheckKeptContradictionEndsNotReadyAndApprovalRefusesIt (existing)
+- The three behaviors through a whole fixture Shape session: the scenarios of acceptance.feature (scenario)
+
+## Feasibility
+- none

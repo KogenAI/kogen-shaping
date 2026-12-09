@@ -2,6 +2,8 @@ package shape
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,6 +20,22 @@ import (
 	"github.com/KogenAI/kogen-loop/tools"
 	"github.com/KogenAI/kogen-verification/verify"
 )
+
+// contractKey binds review reuse only to the two contract files, as fixed on disk.
+func (sh *shaping) contractKey() (string, error) {
+	h := sha256.New()
+	for _, name := range []string{"intent.md", "acceptance.feature"} {
+		data, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), name))
+		if err != nil {
+			return "", err
+		}
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(data)))
+		h.Write(length[:])
+		h.Write(data)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
 
 // The contract check (SHP-8): every new candidate that readiness accounted for goes to an
 // independent read-only review that looks for acceptance expectations contradicting the Intent

@@ -1535,7 +1535,11 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 			return "", refineOutcome{}, err
 		}
 	}
-	if !acknowledged && !checks.contractChecked[hash] {
+	key, err := checks.contractKey()
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	if !acknowledged && !checks.contractChecked[key] {
 		checks.ready = ready
 		source, err := r.contractReviewSource()
 		if err != nil {
@@ -1553,7 +1557,7 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 			checks.contractRefused[hash] = confirmed
 			return r.refused(attempt, contractGate, contractFeedback(confirmed))
 		}
-		checks.contractChecked[hash] = true
+		checks.contractChecked[key] = true
 	}
 	if !acknowledged && ready.Failures() {
 		reference := filepath.Join(r.evidence, fmt.Sprintf("observations-%d.txt", attempt))

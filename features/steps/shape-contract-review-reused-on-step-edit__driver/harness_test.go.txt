@@ -1,0 +1,125 @@
+package shape
+
+// Acceptance harness of shape-contract-review-reused-on-step-edit. The steps file copies it into the
+// shape package's tests through a Go overlay as shape/crr_acceptance_test.go (a path that never
+// exists in the repository). Every test runs a whole native Shape session of the existing fixture
+// project with a scripted provider, one submission per round, and writes what it observed as JSON to
+// the CRR_OUT directory, one file per test. Round N is the Nth submission of the session; the contract review requests that the
+// provider received after the Nth shaper request and before the next one belong to round N. The
+// fixture acceptance runner (accept.sh) is the readiness stub and counts its starts. It uses only
+// seams that exist today.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	crrIntentPath  = ".kogen/intents/is-even/intent.md"
+	crrFeaturePath = ".kogen/intents/is-even/acceptance.feature"
+)
+
+type crrRound struct {
+	Round    int    `json:"round"`
+	Reviews  int    `json:"reviews"`
+	Feedback string `json:"feedback"`
+}
+
+type crrObservation struct {
+	Exit          int        `json:"exit"`
+	Err           string     `json:"err"`
+	Rounds        []crrRound `json:"rounds"`
+	ReviewEvents  int        `json:"review_events"`
+	ReadinessRuns int        `json:"readiness_runs"`
+	Sequence      string     `json:"sequence"`
+}
+
+func crrObserve(t *testing.T, f *shpFx) {
+	t.Helper()
+	exit, err := f.shape("Add calc.is_even(n).")
+	o := crrObservation{Exit: exit, Rounds: []crrRound{}}
+	if err != nil {
+		o.Err = err.Error()
+	}
+	var reqs []map[string]any
+	for _, r := range f.Prov.allRequests() {
+		if !decisionRequest(r) && !literalRequest(r) && !slices.Contains(shpToolNames(r), exampleTool) {
+			reqs = append(reqs, r)
+		}
+	}
+	round := 0
+	shaper := f.Prov.requests()
+	var seq []string
+	for _, r := range reqs {
+		switch contractKind(r) {
+		case SubmitContractReviewTool:
+			seq = append(seq, "review")
+			if round > 0 {
+				o.Rounds[round-1].Reviews++
+			}
+		case SubmitContractConfirmationTool:
+			seq = append(seq, "confirmation")
+		default:
+			seq = append(seq, "shaper")
+			round++
+			rd := crrRound{Round: round}
+			o.Rounds = append(o.Rounds, rd)
+		}
+	}
+	for i := range o.Rounds {
+		if i+1 < len(shaper) {
+			o.Rounds[i].Feedback = shpOutputs(shaper[i+1])[callID(i+1)]
+		}
+	}
+	o.ReviewEvents = len(shpNamed(f.events(), "contract_review"))
+	o.ReadinessRuns = f.runs()
+	o.Sequence = strings.Join(seq, ",")
+	b, _ := json.Marshal(o)
+	if err := os.WriteFile(filepath.Join(os.Getenv("CRR_OUT"), t.Name()+".json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func callID(n int) string { return "c" + string(rune('0'+n)) }
+
+// crrStepEdit is the fixture steps file alone, with one more line.
+func crrStepEdit(id string) shpStep {
+	return shpSubmit(id, map[string]any{"files": []any{
+		map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + "// a one-line step fix\n"},
+	}})
+}
+
+// A second round that changes only the steps file, then an acknowledgment of the unchanged package.
+func TestCRRStepEdit(t *testing.T) {
+	f := newShpFx(t, shpSubmit("c1", shpFiles()), crrStepEdit("c2"), shpAck("c3"))
+	crrObserve(t, f)
+}
+
+// A second round that changes the Intent text, then an acknowledgment of the unchanged package.
+func TestCRRIntentEdit(t *testing.T) {
+	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpSubmit("c2", shpRevision(shpFiles(), 2)), shpAck("c3"))
+	crrObserve(t, f)
+}
+
+// A package the contract gate refused comes back identical, twice.
+func TestCRRRefusedIdentical(t *testing.T) {
+	intentOnly := func(id string) shpStep {
+		return shpSubmit(id, map[string]any{"files": []any{map[string]any{"path": crrIntentPath, "content": shpScopedIntentMD}}})
+	}
+	f := newShpFx(t, shpSubmit("c1", shpFiles()), intentOnly("c2"), intentOnly("c3"))
+	finding := map[string]any{
+		"scenario":    "Even numbers",
+		"expectation": map[string]any{"path": crrFeaturePath, "quote": "Given  is-even: the number\t4"},
+		"contract":    map[string]any{"path": crrIntentPath, "quote": "calc.is_even(n)  returns True\nfor even integers."},
+		"why":         "four is even, so the scenario cannot fail for a correct implementation",
+	}
+	review := shpAnswer(shpCall("r1", SubmitContractReviewTool, map[string]any{"findings": []any{finding}, "environment": []any{}}))
+	verdict := map[string]any{"finding": 1, "verdict": "confirmed", "why": "four is even"}
+	confirm := shpAnswer(shpCall("v1", SubmitContractConfirmationTool, map[string]any{"verdicts": []any{verdict}}))
+	f.Prov.contract = []shpStep{review, confirm}
+	crrObserve(t, f)
+}
