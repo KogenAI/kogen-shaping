@@ -1,0 +1,45 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// This supplied harness observes one shaping whose Quint invariant fails on every submission; it is not a test the implementation must invent.
+func TestFailingInvariantObservation(t *testing.T) {
+	const slug = "is-even"
+	const modelPath = ".kogen/intents/is-even/model.qnt"
+	model := "module counter {\n  var count: int\n  action init = all { count' = 0 }\n  action step = any { init, all { count' = count + 1 } }\n  val NeverNegative = false\n}\n"
+	intent := strings.Replace(shpScopedIntentMD, "Model: not applicable — a pure function without state",
+		"Model: "+modelPath+" invariants=NeverNegative seed=7 samples=500 steps=30", 1)
+	pkg := map[string]any{"files": []any{
+		map[string]any{"path": ".kogen/intents/" + slug + "/intent.md", "content": intent},
+		map[string]any{"path": ".kogen/intents/" + slug + "/acceptance.feature", "content": shpFeature},
+		map[string]any{"path": modelPath, "content": model},
+		map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+	}}
+	f := newShpFx(t, shpSubmit("c1", pkg), shpAck("c2"), shpAck("c3"))
+	f.setReport("PASSED", 0)
+	exit, err := f.shape("Add a bounded counter.")
+	out := map[string]any{"exit": exit, "errorExit": -1, "requests": len(f.Prov.requests()), "modelExists": f.exists(modelPath)}
+	if e, ok := sys.AsError(err); ok {
+		out["class"], out["reason"], out["lines"], out["errorExit"] = e.Class, e.Reason, e.Lines, e.Exit
+		out["detail"] = e.Detail
+	} else {
+		out["error"] = ""
+		if err != nil {
+			out["error"] = err.Error()
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("FAILING_INVARIANT_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
