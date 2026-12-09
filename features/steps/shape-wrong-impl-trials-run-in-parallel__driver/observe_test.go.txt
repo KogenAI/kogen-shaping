@@ -1,0 +1,68 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// This test invokes the controller once with the processor count and fixture it is given.
+// PWT_* are test inputs, never product configuration.
+func TestParallelWrongTrialsObservation(t *testing.T) {
+	mode, out := os.Getenv("PWT_MODE"), os.Getenv("PWT_DIR")
+	cpus, err := strconv.Atoi(os.Getenv("PWT_CPUS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap, err := os.ReadFile(os.Getenv("PWT_SCRIPT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const exact = "Then is-even: add of 2 and 3 is 5"
+	c := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub"), "arm": "correct"},
+		base:    map[string]string{"wrap.sh": string(wrap)}}
+	for i := 1; i <= 4; i++ {
+		c.wrong = append(c.wrong, controlsWrong{fmt.Sprintf("w%d", i), "Add keeps working", exact,
+			map[string]string{"calc.js": controlsCalc("sub"), "arm": fmt.Sprintf("w%d", i)}})
+	}
+	f, sh := controlsReal(t, c)
+	// The process is allowed exactly this many CPUs, whatever controlsReal pinned.
+	runtime.GOMAXPROCS(cpus)
+	sh.s.Stderr = os.Stderr
+	sh.cfg.Acceptance.Run = "sh wrap.sh " + ShellQuote(out) + " " + mode
+	if mode == "deadline" {
+		// Only the idle part of the budget is skipped, once the correct run has ended.
+		clock := func() time.Time {
+			now := time.Now()
+			if raw, e := os.ReadFile(filepath.Join(out, "log")); e == nil && strings.Contains(string(raw), "correct end") {
+				return now.Add(controlsTimeCap - 15*time.Second)
+			}
+			return now
+		}
+		sh.ev, err = NewEvidenceWithClock(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug), shpSlug, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sc := mustScenarios(t, c.feature)
+	started := 0
+	lines, ev, _, err := sh.controlsCheck(context.Background(), sh.ready.Intent, sc, strings.Split(c.feature, "\n"), sh.ready.Intent.StepFiles(), sh.checkedControlProps(sc), controlsTimeCap, &started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{"lines": lines, "evidence": len(ev), "started": started})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(out, "result"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
