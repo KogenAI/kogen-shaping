@@ -1,0 +1,45 @@
+package os
+
+// Compiled only by the acceptance overlay, never into the delivered program.
+// All real reads and their buffers are untouched. Errors panic rather than
+// silently producing a false passing race fixture.
+func serveEvidenceSwap(restore bool) {
+	path := Getenv("SERVE_EVIDENCE_TARGET")
+	if restore {
+		if err := Rename(path, path+".replacement"); err != nil { panic(err) }
+		if err := Rename(path+".held", path); err != nil { panic(err) }
+	} else {
+		if err := Rename(path, path+".held"); err != nil { panic(err) }
+		if err := Rename(path+".replacement", path); err != nil { panic(err) }
+	}
+	events := Getenv("SERVE_EVIDENCE_EVENTS")
+	f, err := OpenFile(events, O_WRONLY|O_CREATE|O_APPEND, 0600)
+	if err != nil { panic(err) }
+	word := "swap\n"
+	if restore { word = "restore\n" }
+	if _, err := f.WriteString(word); err != nil { panic(err) }
+	if err := f.Close(); err != nil { panic(err) }
+}
+
+func serveEvidenceAfterRead(f *File, n int) {
+	path := Getenv("SERVE_EVIDENCE_TARGET")
+	if path == "" || n == 0 || Getenv("SERVE_EVIDENCE_SCHEDULE") != "provenance" { return }
+	fi, err := f.Stat()
+	if err != nil { panic(err) }
+	pi, err := Stat(path)
+	if err != nil { panic(err) }
+	if !SameFile(fi, pi) { return }
+	events, err := ReadFile(Getenv("SERVE_EVIDENCE_EVENTS"))
+	if err != nil && !IsNotExist(err) { panic(err) }
+	switch string(events) {
+	case "": serveEvidenceSwap(false)
+	case "swap\n": serveEvidenceSwap(true)
+	}
+}
+
+func serveEvidenceBeforeOpen(name string) {
+	path := Getenv("SERVE_EVIDENCE_TARGET")
+	if path == "" || name != path || Getenv("SERVE_EVIDENCE_SCHEDULE") != "opening" { return }
+	_, err := Stat(Getenv("SERVE_EVIDENCE_EVENTS"))
+	if IsNotExist(err) { serveEvidenceSwap(false) } else if err != nil { panic(err) }
+}

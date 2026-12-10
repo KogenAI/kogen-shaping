@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,6 @@ import (
 // it and its listed files (labelled non-authoritative) in the first context, and serves only
 // the listed bytes through read_file, re-verified at read time. Nothing else in the bundle
 // directory is readable or enumerable, and no file body is sent automatically.
-
 const (
 	evidenceManifestMaxBytes   = 65536
 	evidenceManifestMaxEntries = 256
@@ -33,9 +33,10 @@ var evidenceDigestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // evidenceFile is one listed entry of a verified manifest.
 type evidenceFile struct {
-	Path   string
-	SHA256 string
-	Bytes  int
+	Path     string
+	SHA256   string
+	Bytes    int
+	identity fs.FileInfo
 }
 
 // evidenceAttachment is a manifest verified against the staged bundle.
@@ -80,7 +81,7 @@ func verifyEvidenceManifest(root, manifest, expected string) (*evidenceAttachmen
 	}
 	abs := manifest
 	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(root, manifest)
+		abs = filepath.Join(root, abs)
 	}
 	abs = filepath.Clean(abs)
 	rel, err := filepath.Rel(root, abs)
@@ -141,10 +142,7 @@ func verifyEvidenceManifest(root, manifest, expected string) (*evidenceAttachmen
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	a := &evidenceAttachment{
-		root: root, relPath: rel, dir: filepath.Dir(abs), relDir: filepath.ToSlash(filepath.Dir(rel)),
-		sha256: expected, row: *doc.Row, listed: map[string]evidenceFile{},
-	}
+	a := &evidenceAttachment{root: root, relPath: rel, dir: filepath.Dir(abs), relDir: filepath.ToSlash(filepath.Dir(rel)), sha256: expected, row: *doc.Row, listed: map[string]evidenceFile{}}
 	for _, key := range keys {
 		if key == "." || !filepath.IsLocal(key) || hasDotDotComponent(key) {
 			return nil, evidenceFail("unsafe_key", key+" must be a relative path inside the bundle with no .. component and no absolute form; restage the manifest entry")
@@ -153,7 +151,7 @@ func verifyEvidenceManifest(root, manifest, expected string) (*evidenceAttachmen
 		if !evidenceDigestRe.MatchString(digest) {
 			return nil, evidenceFail("malformed_entry", key+" must map to the 64-character lowercase SHA-256 of its bytes; restage the manifest entry")
 		}
-		f, err := verifyEvidenceFile(a.dir, key, digest)
+		f, _, err := verifyEvidenceFile(a.dir, key, digest, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -173,62 +171,89 @@ func hasDotDotComponent(key string) bool {
 	return false
 }
 
-// verifyEvidenceFile checks one listed entry: a regular file reached through no symbolic link,
-// within the size limit, with the listed digest.
-func verifyEvidenceFile(dir, key, digest string) (evidenceFile, error) {
+// verifyEvidenceFile returns the bytes verified from the opened regular file. Its
+// identity must match both the inspected path and, on later reads, the attachment.
+func verifyEvidenceFile(dir, key, digest string, bound fs.FileInfo) (evidenceFile, []byte, error) {
 	cur := dir
 	parts := strings.Split(key, "/")
+	var inspected fs.FileInfo
 	for i, part := range parts {
 		cur = filepath.Join(cur, part)
 		info, err := os.Lstat(cur)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return evidenceFile{}, evidenceFail("missing_file", key+" is listed but missing; restage the bundle with every listed file")
+				return evidenceFile{}, nil, evidenceFail("missing_file", key+" is listed but missing; restage the bundle with every listed file")
 			}
-			return evidenceFile{}, evidenceFail("missing_file", key+" cannot be read; restage the bundle")
+			return evidenceFile{}, nil, evidenceFail("missing_file", key+" cannot be read; restage the bundle")
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return evidenceFile{}, evidenceFail("link", key+" is reached through a symbolic link; restage the bundle without links")
+			return evidenceFile{}, nil, evidenceFail("link", key+" is reached through a symbolic link; restage the bundle without links")
 		}
-		if i == len(parts)-1 && !info.Mode().IsRegular() {
-			return evidenceFile{}, evidenceFail("not_regular", key+" is not a regular file; restage it as one")
+		if i == len(parts)-1 {
+			if !info.Mode().IsRegular() {
+				return evidenceFile{}, nil, evidenceFail("not_regular", key+" is not a regular file; restage it as one")
+			}
+			inspected = info
 		}
 	}
-	data, err := readEvidenceBounded(cur, evidenceFileMaxBytes)
+	f, err := os.Open(cur)
 	if err != nil {
-		return evidenceFile{}, evidenceFail("missing_file", key+" cannot be read; restage the bundle")
+		return evidenceFile{}, nil, evidenceFail("missing_file", key+" cannot be read; restage the bundle")
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return evidenceFile{}, nil, evidenceFail("missing_file", key+" cannot be read; restage the bundle")
+	}
+	if !os.SameFile(inspected, opened) || (bound != nil && !os.SameFile(bound, opened)) {
+		return evidenceFile{}, nil, evidenceIdentityError(key)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(evidenceFileMaxBytes)+1))
+	if err != nil {
+		return evidenceFile{}, nil, evidenceFail("missing_file", key+" cannot be read; restage the bundle")
 	}
 	if len(data) > evidenceFileMaxBytes {
-		return evidenceFile{}, evidenceFail("oversized_file", key+" is larger than "+strconv.Itoa(evidenceFileMaxBytes)+" bytes; restage a smaller file")
+		return evidenceFile{}, nil, evidenceFail("oversized_file", key+" is larger than "+strconv.Itoa(evidenceFileMaxBytes)+" bytes; restage a smaller file")
 	}
 	if ContentHash(data) != digest {
-		return evidenceFile{}, evidenceFail("file_digest", key+" does not match the verified manifest; restage the bundle and bind its new manifest")
+		return evidenceFile{}, nil, evidenceFail("file_digest", key+" does not match the verified manifest; restage the bundle and bind its new manifest")
 	}
-	return evidenceFile{Path: key, SHA256: digest, Bytes: len(data)}, nil
+	return evidenceFile{Path: key, SHA256: digest, Bytes: len(data), identity: opened}, data, nil
+}
+func evidenceIdentityError(key string) error {
+	return evidenceFail("file_identity", key+" is not the verified file; restage the bundle and bind its new manifest")
 }
 
-// reverify verifies the whole bundle again against the bound manifest.
+// reverify verifies the whole bundle again against the bound manifest and identities.
 func (a *evidenceAttachment) reverify() error {
-	_, err := verifyEvidenceManifest(a.root, a.relPath, a.sha256)
-	return err
+	fresh, err := verifyEvidenceManifest(a.root, a.relPath, a.sha256)
+	if err != nil {
+		return err
+	}
+	for _, file := range a.files {
+		if !os.SameFile(file.identity, fresh.listed[file.Path].identity) {
+			return evidenceIdentityError(file.Path)
+		}
+	}
+	return nil
 }
 
 // verifyListedFile checks custody from the checkout through the bundle directory,
-// then verifies only the requested entry against its already-bound digest.
-func (a *evidenceAttachment) verifyListedFile(file evidenceFile) error {
+// then returns only the requested entry's verified bytes.
+func (a *evidenceAttachment) verifyListedFile(file evidenceFile) ([]byte, error) {
 	cur := a.root
 	for _, part := range strings.Split(a.relDir, "/") {
 		cur = filepath.Join(cur, part)
 		info, err := os.Lstat(cur)
 		if err != nil {
-			return evidenceFail("missing_manifest", a.relPath+" cannot be read; restage the manifest and bind its exact SHA-256")
+			return nil, evidenceFail("missing_manifest", a.relPath+" cannot be read; restage the manifest and bind its exact SHA-256")
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return evidenceFail("link", a.relPath+" is reached through a symbolic link; restage the bundle without links")
+			return nil, evidenceFail("link", a.relPath+" is reached through a symbolic link; restage the bundle without links")
 		}
 	}
-	_, err := verifyEvidenceFile(a.dir, file.Path, file.SHA256)
-	return err
+	_, data, err := verifyEvidenceFile(a.dir, file.Path, file.SHA256, file.identity)
+	return data, err
 }
 
 // contextLine is the first context's naming of the attachment: identity and listed files,
@@ -249,8 +274,7 @@ func (a *evidenceAttachment) contextLine() (string, error) {
 func (a *evidenceAttachment) referenceInputs() []inputEntry {
 	entries := make([]inputEntry, 0, len(a.files))
 	for _, file := range a.files {
-		entries = append(entries, inputEntry{Kind: "document", ID: ContentHash([]byte("evidence:" + file.Path)),
-			SHA256: &file.SHA256, Disposition: "skipped", Reason: "reference_only"})
+		entries = append(entries, inputEntry{Kind: "document", ID: ContentHash([]byte("evidence:" + file.Path)), SHA256: &file.SHA256, Disposition: "skipped", Reason: "reference_only"})
 	}
 	return entries
 }
@@ -261,10 +285,7 @@ func (a *evidenceAttachment) event(requestSHA, revision, checkout string) map[st
 	for i, f := range a.files {
 		files[i] = map[string]any{"path": f.Path, "sha256": f.SHA256}
 	}
-	return map[string]any{
-		"event": "evidence_attachment", "manifest_sha256": a.sha256, "manifest_path": a.relPath,
-		"row": a.row, "request_sha256": requestSHA, "revision": revision, "checkout": checkout, "files": files,
-	}
+	return map[string]any{"event": "evidence_attachment", "manifest_sha256": a.sha256, "manifest_path": a.relPath, "row": a.row, "request_sha256": requestSHA, "revision": revision, "checkout": checkout, "files": files}
 }
 
 // expand is the absolute, cleaned form of a tool path argument against the checkout.
@@ -290,32 +311,29 @@ func (a *evidenceAttachment) relToBundle(dir, abs string) (string, bool) {
 }
 
 // run applies the verified bundle's constraints to one native read-only tool call; every other
-// call runs the ordinary tool. Only the requested entry and its ancestry are verified before
-// and after a listed read; unrelated entries are validated at the shared bundle boundaries.
+// call runs the ordinary tool. Listed reads are presented from the verified buffer, never
+// from another path read; unrelated entries are validated at the shared bundle boundaries.
 func (a *evidenceAttachment) run(tl *tools.Tools, name string, args map[string]any) (tools.Output, error) {
 	path, _ := args["path"].(string)
 	switch name {
 	case tools.ReadFileTool:
 		if path == "" {
-			break // a malformed call: the ordinary tool refuses it
-		}
+			break
+		} // a malformed call: the ordinary tool refuses it
 		abs := a.expand(path)
 		if rel, inside := a.relToBundle(a.dir, abs); inside {
 			file, listed := a.listed[filepath.ToSlash(rel)]
 			if !listed || rel == "." {
 				return a.unlisted(path), nil
 			}
-			if err := a.verifyListedFile(file); err != nil {
-				return evidenceToolOutput(err), nil
-			}
-			out, err := tl.Run(name, args)
+			data, err := a.verifyListedFile(file)
 			if err != nil {
-				return out, err
-			}
-			if err := a.verifyListedFile(file); err != nil {
 				return evidenceToolOutput(err), nil
 			}
-			return out, nil
+			if !slices.Contains(tl.Enabled, name) {
+				return tl.Run(name, args)
+			}
+			return evidenceReadOutput(data, path, args), nil
 		}
 		// A link outside the bundle must not reach into it either.
 		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
