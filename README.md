@@ -90,6 +90,8 @@ event. Without the file nothing changes. Rules never override approval, checks o
 
 ## Testing
 
+Run `make check` before finishing a change.
+
 The Go commands build and test the packages. Some integration tests run real
 Cucumber and Quint and require Node.js and npm. Install their dependencies first:
 
