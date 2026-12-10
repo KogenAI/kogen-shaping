@@ -213,6 +213,24 @@ func (a *evidenceAttachment) reverify() error {
 	return err
 }
 
+// verifyListedFile checks custody from the checkout through the bundle directory,
+// then verifies only the requested entry against its already-bound digest.
+func (a *evidenceAttachment) verifyListedFile(file evidenceFile) error {
+	cur := a.root
+	for _, part := range strings.Split(a.relDir, "/") {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return evidenceFail("missing_manifest", a.relPath+" cannot be read; restage the manifest and bind its exact SHA-256")
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return evidenceFail("link", a.relPath+" is reached through a symbolic link; restage the bundle without links")
+		}
+	}
+	_, err := verifyEvidenceFile(a.dir, file.Path, file.SHA256)
+	return err
+}
+
 // contextLine is the first context's naming of the attachment: identity and listed files,
 // labelled non-authoritative, without file bodies or unlisted names.
 func (a *evidenceAttachment) contextLine() (string, error) {
@@ -272,8 +290,8 @@ func (a *evidenceAttachment) relToBundle(dir, abs string) (string, bool) {
 }
 
 // run applies the verified bundle's constraints to one native read-only tool call; every other
-// call runs the ordinary tool. A listed read is re-verified before and after the ordinary read,
-// so no bytes are served after custody drift.
+// call runs the ordinary tool. Only the requested entry and its ancestry are verified before
+// and after a listed read; unrelated entries are validated at the shared bundle boundaries.
 func (a *evidenceAttachment) run(tl *tools.Tools, name string, args map[string]any) (tools.Output, error) {
 	path, _ := args["path"].(string)
 	switch name {
@@ -283,18 +301,18 @@ func (a *evidenceAttachment) run(tl *tools.Tools, name string, args map[string]a
 		}
 		abs := a.expand(path)
 		if rel, inside := a.relToBundle(a.dir, abs); inside {
-			_, listed := a.listed[filepath.ToSlash(rel)]
+			file, listed := a.listed[filepath.ToSlash(rel)]
 			if !listed || rel == "." {
 				return a.unlisted(path), nil
 			}
-			if err := a.reverify(); err != nil {
+			if err := a.verifyListedFile(file); err != nil {
 				return evidenceToolOutput(err), nil
 			}
 			out, err := tl.Run(name, args)
 			if err != nil {
 				return out, err
 			}
-			if err := a.reverify(); err != nil {
+			if err := a.verifyListedFile(file); err != nil {
 				return evidenceToolOutput(err), nil
 			}
 			return out, nil
