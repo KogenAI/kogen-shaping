@@ -185,7 +185,11 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 			return 0, err
 		}
 		if len(problems) > 0 {
-			e := sys.Fail("intent", "not_ready", problems[0], 1)
+			detail := problems[0]
+			if len(problems) > 1 {
+				detail = fmt.Sprintf("%d readiness problems", len(problems))
+			}
+			e := sys.Fail("intent", "not_ready", detail, 1)
 			e.Lines = problems
 			return 0, e
 		}
