@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/context.go": {
+        "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -459,6 +459,15 @@\n \n \tvar b strings.Builder\n \tb.WriteString(\"# Request\\n\\n\" + p.state.Request + \"\\n\\n\")\n+\tknowledge, err := os.ReadFile(filepath.Join(p.root, \".kogen/local/knowledge/shape.md\"))\n+\tif err != nil && !os.IsNotExist(err) {\n+\t\treturn nil, err\n+\t}\n+\tif err == nil {\n+\t\tb.WriteString(\"# Knowledge for the Shape phase\\n\\n\")\n+\t\tb.Write(knowledge)\n+\t\tb.WriteString(\"\\n\\n\")\n+\t}\n \tif names := requestScenarioNames(p.state.Request); len(names) > 0 {\n \t\tb.WriteString(\"acceptance.feature declares one Scenario for each of these names, copied exactly:\\n\")\n \t\tfor _, n := range names {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "Truncate the Shape knowledge",
+      "scenario": "Knowledge reaches the model",
+      "step": "Then kogen-shaping-reads-principles: the provider input contains the full Shape knowledge and request",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -465,7 +465,7 @@\n \t}\n \tif err == nil {\n \t\tb.WriteString(\"# Knowledge for the Shape phase\\n\\n\")\n-\t\tb.Write(knowledge)\n+\t\tb.Write(knowledge[:len(knowledge)/2])\n \t\tb.WriteString(\"\\n\\n\")\n \t}\n \tif names := requestScenarioNames(p.state.Request); len(names) > 0 {\n"
+        }
+      }
+    },
+    {
+      "name": "Drop the request",
+      "scenario": "Knowledge reaches the model",
+      "step": "Then kogen-shaping-reads-principles: the provider input contains the full Shape knowledge and request",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -458,7 +458,7 @@\n \t}\n \n \tvar b strings.Builder\n-\tb.WriteString(\"# Request\\n\\n\" + p.state.Request + \"\\n\\n\")\n+\tb.WriteString(\"# Request\\n\\n\")\n \tknowledge, err := os.ReadFile(filepath.Join(p.root, \".kogen/local/knowledge/shape.md\"))\n \tif err != nil && !os.IsNotExist(err) {\n \t\treturn nil, err\n"
+        }
+      }
+    },
+    {
+      "name": "Emit a heading without the file",
+      "scenario": "No file means no heading",
+      "step": "Then kogen-shaping-reads-principles: Shape completes and the provider input has no knowledge heading",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -463,7 +463,7 @@\n \tif err != nil && !os.IsNotExist(err) {\n \t\treturn nil, err\n \t}\n-\tif err == nil {\n+\tif err == nil || os.IsNotExist(err) {\n \t\tb.WriteString(\"# Knowledge for the Shape phase\\n\\n\")\n \t\tb.Write(knowledge)\n \t\tb.WriteString(\"\\n\\n\")\n"
+        }
+      }
+    },
+    {
+      "name": "Include other phases",
+      "scenario": "Only the Shape file is read",
+      "step": "Then kogen-shaping-reads-principles: the provider input contains Shape knowledge and none of the other phase texts",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -466,6 +466,10 @@\n \tif err == nil {\n \t\tb.WriteString(\"# Knowledge for the Shape phase\\n\\n\")\n \t\tb.Write(knowledge)\n+\t\tfor _, other := range []string{\"build.md\", \"review.md\"} {\n+\t\t\ttext, _ := os.ReadFile(filepath.Join(p.root, \".kogen/local/knowledge\", other))\n+\t\t\tb.Write(text)\n+\t\t}\n \t\tb.WriteString(\"\\n\\n\")\n \t}\n \tif names := requestScenarioNames(p.state.Request); len(names) > 0 {\n"
+        }
+      }
+    },
+    {
+      "name": "Name the wrong phase",
+      "scenario": "The heading names the phase",
+      "step": "Then kogen-shaping-reads-principles: the full file is directly under a heading naming knowledge for the Shape phase and the request is outside that section",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -464,7 +464,7 @@\n \t\treturn nil, err\n \t}\n \tif err == nil {\n-\t\tb.WriteString(\"# Knowledge for the Shape phase\\n\\n\")\n+\t\tb.WriteString(\"# Knowledge for the Build phase\\n\\n\")\n \t\tb.Write(knowledge)\n \t\tb.WriteString(\"\\n\\n\")\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "Insert prose before the file",
+      "scenario": "The heading names the phase",
+      "step": "Then kogen-shaping-reads-principles: the full file is directly under a heading naming knowledge for the Shape phase and the request is outside that section",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -465,6 +465,7 @@\n \t}\n \tif err == nil {\n \t\tb.WriteString(\"# Knowledge for the Shape phase\\n\\n\")\n+\t\tb.WriteString(\"Some explanation before knowledge.\\n\")\n \t\tb.Write(knowledge)\n \t\tb.WriteString(\"\\n\\n\")\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "Put the request inside the knowledge section",
+      "scenario": "The heading names the phase",
+      "step": "Then kogen-shaping-reads-principles: the full file is directly under a heading naming knowledge for the Shape phase and the request is outside that section",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -458,7 +458,7 @@\n \t}\n \n \tvar b strings.Builder\n-\tb.WriteString(\"# Request\\n\\n\" + p.state.Request + \"\\n\\n\")\n+\tb.WriteString(\"# Request\\n\\n\")\n \tknowledge, err := os.ReadFile(filepath.Join(p.root, \".kogen/local/knowledge/shape.md\"))\n \tif err != nil && !os.IsNotExist(err) {\n \t\treturn nil, err\n@@ -466,6 +466,7 @@\n \tif err == nil {\n \t\tb.WriteString(\"# Knowledge for the Shape phase\\n\\n\")\n \t\tb.Write(knowledge)\n+\t\tb.WriteString(\"\\n\" + p.state.Request)\n \t\tb.WriteString(\"\\n\\n\")\n \t}\n \tif names := requestScenarioNames(p.state.Request); len(names) > 0 {\n"
+        }
+      }
+    }
+  ]
+}

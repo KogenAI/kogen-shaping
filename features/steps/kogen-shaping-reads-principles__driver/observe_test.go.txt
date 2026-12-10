@@ -1,0 +1,48 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+// Supplied acceptance harness: capture actual provider input, not a test Build must invent.
+func TestKogenShapingReadsPrinciplesObservation(t *testing.T) {
+	var input struct {
+		Request string            `json:"request"`
+		Files   map[string]string `json:"files"`
+	}
+	b, err := os.ReadFile(os.Getenv("KSRP_INPUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &input); err != nil {
+		t.Fatal(err)
+	}
+	f := newShpFx(t, shpSubmit("knowledge-submit", shpFiles()), shpAck("knowledge-ack"))
+	f.setReport("PASSED", 0)
+	for name, text := range input.Files {
+		f.write(".kogen/local/knowledge/"+name, text)
+	}
+	exit, runErr := f.shape(input.Request)
+	diagnostic := ""
+	if runErr != nil {
+		diagnostic = runErr.Error()
+	}
+	var providerInput any
+	requests := f.Prov.requests()
+	if len(requests) > 0 {
+		providerInput = requests[0]["input"]
+	}
+	observation := map[string]any{
+		"exit": exit, "error": diagnostic, "input": providerInput,
+		"published": f.exists(".kogen/intents/is-even/intent.md"),
+	}
+	b, err = json.Marshal(observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("KSRP_OUTPUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

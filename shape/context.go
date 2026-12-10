@@ -458,6 +458,13 @@ func contextBlocks(p promptInput) ([]any, error) {
 	}
 
 	var b strings.Builder
+	knowledge, err := os.ReadFile(filepath.Join(p.root, ".kogen/local/knowledge/shape.md"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err == nil {
+		b.WriteString("# Knowledge for the Shape phase\n\n" + string(knowledge) + "\n\n")
+	}
 	b.WriteString("# Request\n\n" + p.state.Request + "\n\n")
 	if names := requestScenarioNames(p.state.Request); len(names) > 0 {
 		b.WriteString("acceptance.feature declares one Scenario for each of these names, copied exactly:\n")
