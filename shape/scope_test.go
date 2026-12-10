@@ -2,31 +2,27 @@ package shape
 
 import (
 	"fmt"
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-executor/agent"
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/tools"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/KogenAI/kogen-executor/agent"
-	"github.com/KogenAI/kogen-executor/executor"
-	"github.com/KogenAI/kogen-loop/tools"
-
-	"github.com/KogenAI/kogen-coordinator/project"
 )
 
 const scopeBT = "`"
 
 func scopeBase(intent string, head map[string]int, ceiling int) scopeInput {
 	in := scopeInput{
-		pkg:       []scopeFile{{path: ".kogen/intents/x/intent.md", size: 100}, {path: ".kogen/intents/x/acceptance.feature", size: 50}, {path: "features/steps/x__steps.js", size: 50}},
-		inputs:    []scopeFile{{path: scopeReadme, size: head[scopeReadme]}, {path: scopeRules, size: 30}},
-		head:      head,
+		pkg:    []scopeFile{{path: ".kogen/intents/x/intent.md", size: 100}, {path: ".kogen/intents/x/acceptance.feature", size: 50}, {path: "features/steps/x__steps.js", size: 50}},
+		inputs: []scopeFile{{path: scopeReadme, size: head[scopeReadme]}, {path: scopeRules, size: 30}}, head: head,
 		scenarios: 3, harnesses: 1, ceiling: ceiling,
 	}
 	in.intentText, in.parts = scopeSplit(intent)
 	return in
 }
-
 func scopeNames(files []scopeFile) string {
 	var p []string
 	for _, f := range files {
@@ -34,13 +30,11 @@ func scopeNames(files []scopeFile) string {
 	}
 	return strings.Join(p, ",")
 }
-
 func TestScopeBoundIsTheReviewStagesSetting(t *testing.T) {
 	if tools.InputBudgetBytes != 524288 {
 		t.Fatalf("bound %d", tools.InputBudgetBytes)
 	}
 }
-
 func TestScopeEstimateAtTheBoundFitsAndOneByteMoreIsRefused(t *testing.T) {
 	// Package 200, README 1000 and testing rules 30: 1230 bytes; a changed file of 4000 is not
 	// counted. The review keeps 6000 bytes for source, so the limit is the ceiling less 6000.
@@ -58,27 +52,18 @@ func TestScopeEstimateAtTheBoundFitsAndOneByteMoreIsRefused(t *testing.T) {
 		"- features/steps/x__steps.js: 50 bytes (Intent package)",
 		"- README.md: 1000 bytes (review input)",
 		"- docs/testing-rules.md: 30 bytes (review input)",
-		"- a/f.js: 4000 bytes (changed file, area a; review sends its diff in parts)",
-		scopeGuidance,
+		"- a/f.js: 4000 bytes (changed file, area a; review sends its diff in parts)", scopeGuidance,
 	}
 	shpEq(t, "lines", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	// Without a README at HEAD it counts 0.
 	in = scopeBase("No files.", map[string]int{}, 5230)
 	shpEq(t, "no README", in.estimate(), 230)
 }
-
 func TestScopeChangedFilesAreCountedByTheirRules(t *testing.T) {
 	head := map[string]int{"a/f.js": 1, "b/g.js": 1, "root.js": 1, "x/dir/h.js": 1, ".kogen/p.txt": 1, "features/steps/x__steps.js": 1, "keep.js": 1, scopeReadme: 1}
 	text := strings.Join([]string{
 		"`b/g.js` `a/f.js` `b/g.js` `missing.js` `x/dir` `.kogen/p.txt` `features/steps/x__steps.js` `.kogen/intents/x/intent.md` `README.md`",
-		"`root.js` `keep.js and more` `x/dir/h.js`",
-		"```",
-		"keep.js",
-		"```",
-		"`unterminated.js",
-		"`a/f.js\n`",
-		"## Split",
-		"- other-part: change `keep.js`",
+		"`root.js` `keep.js and more` `x/dir/h.js`", "```", "keep.js", "```", "`unterminated.js", "`a/f.js\n`", "## Split", "- other-part: change `keep.js`",
 	}, "\n")
 	in := scopeBase(text, head, 1)
 	shpEq(t, "named", scopeNames(in.changedFiles(in.intentText)), "b/g.js,a/f.js,root.js,x/dir/h.js")
@@ -90,33 +75,19 @@ func TestScopeChangedFilesAreCountedByTheirRules(t *testing.T) {
 	intentUnit, _, _ := strings.Cut(strings.Join(lines, "\n"), "Scope check: part ")
 	shpEq(t, "Split file is not the Intent's", strings.Contains(intentUnit, "keep.js"), false)
 }
-
 func TestScopeAreasAreDistinctDirectories(t *testing.T) {
 	head := map[string]int{"a/f.js": 1, "a/g.js": 1, "a/b/h.js": 1, "r.js": 1}
 	in := scopeBase(strings.Join([]string{"`a/f.js`", "`a/g.js`", "`a/b/h.js`", "`r.js`"}, " "), head, 1)
 	shpContains(t, "areas", scopeLines(in)[0], "changed files 4 in areas 3)")
 }
-
 func TestScopeSplitSectionYieldsItsBullets(t *testing.T) {
-	text := strings.Join([]string{
-		"# Title",
-		"## Split",
-		"- part-one: delivers the first part",
-		"prose is ignored",
-		"- Bad_Slug: ignored",
-		"- ab: slug too short",
-		"* star-bullet: ignored",
-		"- part-two: delivers `a/f.js`",
-		"## Tests",
-		"- later-one: not in the section",
-	}, "\n")
+	text := strings.Join([]string{"# Title", "## Split", "- part-one: delivers the first part", "prose is ignored", "- Bad_Slug: ignored", "- ab: slug too short", "* star-bullet: ignored", "- part-two: delivers `a/f.js`", "## Tests", "- later-one: not in the section"}, "\n")
 	rest, parts := scopeSplit(text)
 	shpEq(t, "parts", len(parts), 2)
 	shpEq(t, "one", parts[0], scopePart{"part-one", "delivers the first part"})
 	shpEq(t, "two", parts[1].slug, "part-two")
 	shpEq(t, "rest keeps other sections", strings.Contains(rest, "later-one") && !strings.Contains(rest, "part-two"), true)
 }
-
 func TestScopePartEstimateIsTheReviewInputsAloneAndAPartOverTheLimitIsRefusedAlone(t *testing.T) {
 	head := map[string]int{"a/f.js": 400, "a/g.js": 700, scopeReadme: 100}
 	intent := "Change `a/f.js`.\n\n## Split\n- small-part: `a/f.js`\n- large-part: `a/f.js` and `a/g.js`\n"
@@ -138,7 +109,6 @@ func TestScopePartEstimateIsTheReviewInputsAloneAndAPartOverTheLimitIsRefusedAlo
 	lines = scopeLines(in)
 	shpEq(t, "units", strings.Count(strings.Join(lines, "\n"), "Scope check:"), 1)
 }
-
 func TestScopeStagesDoNotDivideTheEstimate(t *testing.T) {
 	head := map[string]int{"a/f.js": 400, "b/g.js": 400}
 	intent := "Files `a/f.js` and `b/g.js`.\n\n## Stages\n\n- one: Change `a/f.js`\n- two: Change `b/g.js`\n"
@@ -153,18 +123,15 @@ func TestScopeStagesDoNotDivideTheEstimate(t *testing.T) {
 	shpContains(t, "whole Intent", lines[0], "Scope check: the Intent is estimated at 230 bytes")
 	shpContains(t, "both files", lines[0], "changed files 2 in areas 2)")
 }
-
 func TestScopePackageCountsTheDeclaredModelAndOutlineRows(t *testing.T) {
 	f := newShpFx(t)
 	f.write("big.js", strings.Repeat("x", tools.InputBudgetBytes))
 	f.git("add", "-A")
 	f.git("commit", "-qm", "big file")
 	model := project.ModelPath(shpSlug)
-	intent := strings.Replace(shpScopedIntentMD, "Model: not applicable — a pure function without state",
-		"Model: "+model+" invariants=Safety seed=7 samples=2 steps=2", 1)
+	intent := strings.Replace(shpScopedIntentMD, "Model: not applicable — a pure function without state", "Model: "+model+" invariants=Safety seed=7 samples=2 steps=2", 1)
 	intent = strings.Replace(intent, "calc.is_even(n) returns", "calc.is_even(n) in "+scopeBT+"big.js"+scopeBT+" returns", 1)
-	feature := shpFeature + "  Scenario Outline: Even <n>\n    Given is-even: the number <n>\n    Then is-even: it is even\n    Examples:\n      | n |\n      | 2 |\n      | 6 |\n      | 8 |\n" +
-		"# " + strings.Repeat("x", tools.InputBudgetBytes) + "\n"
+	feature := shpFeature + "  Scenario Outline: Even <n>\n    Given is-even: the number <n>\n    Then is-even: it is even\n    Examples:\n      | n |\n      | 2 |\n      | 6 |\n      | 8 |\n" + "# " + strings.Repeat("x", tools.InputBudgetBytes) + "\n"
 	f.write(project.IntentMDPath(shpSlug), intent)
 	f.write(project.FeaturePath(shpSlug), feature)
 	f.write("features/steps/is-even__steps.js", shpSteps)
@@ -191,13 +158,11 @@ func TestScopePackageCountsTheDeclaredModelAndOutlineRows(t *testing.T) {
 		fmt.Sprintf("- %s: %d bytes (Intent package)", model, len(shpModel)),
 		fmt.Sprintf("- README.md: %d bytes (review input)", len(readme)),
 		fmt.Sprintf("- docs/testing-rules.md: %d bytes (review input)", rules),
-		fmt.Sprintf("- big.js: %d bytes (changed file, area .; review sends its diff in parts)", tools.InputBudgetBytes),
-		scopeGuidance,
+		fmt.Sprintf("- big.js: %d bytes (changed file, area .; review sends its diff in parts)", tools.InputBudgetBytes), scopeGuidance,
 	}
 	shpEq(t, "refusal", text, strings.Join(want, "\n"))
 }
-
-func TestScopeRefusalIsRecordedBeforeTheDecisionCheckAndEndsNotReady(t *testing.T) {
+func TestScopeRefusalIsRecordedBeforeTheDecisionCheckAndStopsWithoutProgress(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t)
 	bigFile := "//" + strings.Repeat("x", tools.InputBudgetBytes) + "\n"
@@ -212,7 +177,7 @@ func TestScopeRefusalIsRecordedBeforeTheDecisionCheckAndEndsNotReady(t *testing.
 	files["files"].([]any)[1].(map[string]any)["content"] = feature
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(files)}}
 	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "the draft repeats the same refusal", 1)
 	shpEq(t, "exit", exit, 1)
 	shpContains(t, "problems", strings.Join(e.Lines, "\n"), "Scope check: the Intent is estimated at")
 	shpEq(t, "shaper rounds", x.calls, 3)
@@ -251,7 +216,6 @@ func scopeFits(authority int, files map[string]int) bool {
 	in := scopeBase("Change "+strings.Join(names, " ")+".", head, tools.InputBudgetBytes)
 	return scopeLines(in) == nil
 }
-
 func TestScopeChangedFilesNeverRefuseHoweverLargeOrMany(t *testing.T) {
 	// concise-intake: 855,868 bytes of review material over an authority of at most 331,570.
 	shpEq(t, "concise-intake", scopeFits(331570, map[string]int{"a/big.js": 524288, "b/big.js": 400000}), true)
@@ -269,14 +233,12 @@ func TestScopeChangedFilesNeverRefuseHoweverLargeOrMany(t *testing.T) {
 	}
 	shpEq(t, "8 parts", scopeFits(tools.InputBudgetBytes-(8*scopeChangedFileMaxBytes+7)/8, eight), true)
 }
-
 func TestScopeAuthorityMustLeaveTheReviewRoomForOnePartOfSource(t *testing.T) {
 	limit := tools.InputBudgetBytes - scopeSourceRoom
 	shpEq(t, "at the limit", scopeFits(limit, map[string]int{"a/f.js": 1}), true)
 	shpEq(t, "one byte over", scopeFits(limit+1, map[string]int{"a/f.js": 1}), false)
 	shpEq(t, "no files", scopeFits(limit+1, nil), false)
 }
-
 func TestScopeMoreThanMaxReviewPartsIsRefusedWithGuidanceToSplit(t *testing.T) {
 	shpEq(t, "MaxReviewParts", MaxReviewParts, 8)
 	// Authority 500000 leaves 24288 per part; six files at the 32 KiB allowance are 196608 bytes:

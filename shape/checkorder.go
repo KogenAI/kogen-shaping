@@ -140,6 +140,7 @@ type heldRefusal struct {
 	path     string
 	gate     string
 	problems []string
+	items    []string // uncut refusal lines for progress comparison
 	text     string
 }
 

@@ -40,6 +40,7 @@ For a concrete result in prose or examples, read the corresponding Decisions bef
 For a Decision that preserves an existing repository value, use the observed repository evidence below: if it shows the stated current value, give follows without requiring a request quote. A citation name alone is not proof. Give unsupported when the observed evidence does not establish the claimed value, including a keep-unchanged claim with a different value. A new choice with neither evidence nor a recorded assumption remains unsupported. Explicit request conflicts still contradict even when the repository currently differs.
 A request may state an absolute guarantee (for example "exactly once", "never", "always", "nothing left behind" or "every"). Give contradicts for a Decision that restates such a guarantee as only its weaker half, such as at-most-once, at-least-once or best-effort, or for a concrete result in prose or examples that does the same, even when the Decision carries an assumption marker; give intent_value the weaker reading and request_value the quoted guarantee. A Decision that keeps the full guarantee, or that states how the interrupted case is covered so that the item is neither lost nor repeated, is not affected. When the full guarantee is not achievable, the Intent must state that limit as an open question for the owner instead of silently picking the weak half.
 Give overrides in exactly two cases. (a) The request contains explicit statements that cannot all hold together (for example a rule, an expected result, an exit status or a scenario that contradict each other), and the Decision resolves that by keeping some and setting the others aside; quote every conflicting request passage in request_quotes, so the owner can rewrite them. (b) The request presents alternatives (either/or, option A or option B, "the owner decides", "has not said which", "to be decided by <person>"), states that the choice is not made, and does NOT delegate it to Kogen or the implementer, and the Decision picks one alternative, or leaves the choice open (for example "Shape does not choose; the owner chooses at approval and Build implements that choice": approval approves an exact Intent and nobody chooses there); give the alternatives labels; quote in request_quotes the request passage that leaves the choice open. Wording that delegates the choice ("Kogen must pick one", "choose either", "the implementer decides", "record the choice") is not case (b): picking one then follows or is consequence. In both cases the Decision's reason, an (assumption: ...) or an (evidence: ...) does not make it acceptable; leave intent_value, request_value and difference empty if no single pair of values captures it. These are NOT overrides: changing files, tests, fixtures, generated files or golden files outside a stated scope list when the requested change requires it (give consequence, with the quote of the change that requires it); choosing wording, values or names the request leaves open; anything the request delegates; a Decision consistent with the request. An assumption is only for a detail the request does not fix (wording, a field value, a name); an assumption does not make an override acceptable.
+Report every contradiction within the request itself in request_contradictions. Each entry has request_quotes (exactly two complete request lines copied verbatim) and why (why those lines cannot both hold). Report only mutually contradictory request requirements, not conflicts introduced by the draft, missing information, or an open owner choice. Give an empty list or null when the request does not contradict itself.
 Answer by calling ` + SubmitDecisionCheckTool + `.`
 
 // assumptionRule is the feedback line that says exactly how to mark an assumption.
@@ -63,9 +64,15 @@ func decisionSchema() map[string]any {
 		"additionalProperties": false,
 	}
 	return map[string]any{
-		"type":                 "object",
-		"properties":           map[string]any{"items": map[string]any{"type": "array", "items": item}},
-		"required":             []any{"items"},
+		"type": "object",
+		"properties": map[string]any{"items": map[string]any{"type": "array", "items": item}, "request_contradictions": map[string]any{
+			"type": []any{"array", "null"}, "items": map[string]any{
+				"type": "object", "properties": map[string]any{
+					"request_quotes": map[string]any{"type": "array", "items": s, "minItems": 2, "maxItems": 2}, "why": s,
+				}, "required": []any{"request_quotes", "why"}, "additionalProperties": false,
+			},
+		}},
+		"required":             []any{"items", "request_contradictions"},
 		"additionalProperties": false,
 	}
 }
@@ -204,8 +211,10 @@ func parseDecisionCheck(args map[string]any) ([]decisionItem, error) {
 		}
 		return nil, decisionInvalid(firstProblem)
 	}
-	if len(args) != 1 {
-		return nil, decisionInvalid("the payload has fields other than items")
+	for field := range args {
+		if field != "items" && field != "request_contradictions" {
+			return nil, decisionInvalid("the payload has fields other than items")
+		}
 	}
 	return items, nil
 }
@@ -593,6 +602,13 @@ func (sh *shaping) decisionCheckWithEvidence(ctx context.Context, intent, eviden
 		if args, err = sh.askDecisionCheck(ctx, input); err != nil {
 			return nil, err
 		}
+	}
+	if problems := requestContradictions(args, sh.request); len(problems) > 0 {
+		var files []string
+		for p := range sh.originals {
+			files = append(files, p)
+		}
+		return nil, requestContradictionDiagnostic(sh.root, sh.slug, problems, files)
 	}
 	items, err := parseDecisionCheck(args)
 	if err != nil {

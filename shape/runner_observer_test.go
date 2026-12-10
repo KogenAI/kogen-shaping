@@ -86,12 +86,12 @@ func TestRunnerObserversAreRefusedAlsoUnchangedAndACorrectedPackageIsPublished(t
 	shpEq(t, "published", f.read(".kogen/intents/is-even/acceptance.feature"), shpFeature+"# behavioural\n")
 }
 
-func TestRunnerObserversThreeTimesEndNotReadyWithTheItems(t *testing.T) {
+func TestRunnerObserversThreeTimesEndNoProgressWithTheItems(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpSubmit("c2", shpFiles()), shpSubmit("c3", shpFiles()))
 	f.runnerObserverReport()
 	exit, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpEq(t, "exit", exit, 1)
 	shpContains(t, "lines", strings.Join(e.Lines, "\n"), runnerObserverItem1+"\n"+runnerObserverItem2)
 	shpEq(t, "requests", len(f.Prov.requests()), 3)
@@ -109,7 +109,7 @@ func TestExternalShapeReceivesTheRunnerObserverRefusalAsFeedback(t *testing.T) {
 	f.runnerObserverReport()
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(shpFiles()), result(shpFiles())}}
 	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
-	shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpEq(t, "exit", exit, 1)
 	shpEq(t, "rounds", x.calls, 3)
 	for i, in := range x.inputs[1:] {
@@ -130,7 +130,7 @@ func TestUnwrittenTestsRefusalWinsOverTheRunnerObserverRefusal(t *testing.T) {
 	f.replaceFailure("assertion failed in scenario Odd numbers",
 		"Run options: -n test_widget_passes --seed 4242\n1 runs, 7 assertions, 0 failures, 0 errors, 0 skips\n")
 	_, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpContains(t, "lines", strings.Join(e.Lines, "\n"), "- Even numbers (line 2): TestWidgetDoubles: did not run (no tests to run)")
 	reqs := f.Prov.requests()
 	shpEq(t, "feedback", unwrittenOutput(t, reqs[1], "c1"), unwrittenFeedback)

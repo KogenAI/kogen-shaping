@@ -96,6 +96,8 @@ func TestShapeWritesEvidenceAndUsageRecords(t *testing.T) {
 	usage := call["usage"].(map[string]any)
 	shpEq(t, "input", usage["input"], any(float64(100)))
 	shpEq(t, "cached", usage["cached"], any(float64(40)))
+	shpEq(t, "output", usage["output"], any(float64(30)))
+	shpEq(t, "reasoning", usage["reasoning"], any(float64(10)))
 	attempt := call["provider"].(map[string]any)
 	shpEq(t, "attempt outcome", attempt["outcome"], any("completed"))
 	shpEq(t, "effective model", attempt["effective_model"], any("gpt-6.1-sol"))
@@ -776,12 +778,12 @@ func TestShapeAcknowledgmentRechecksChangedObservedEvidence(t *testing.T) {
 	shpEq(t, "changed evidence cannot reuse review", len(shpNamed(f.events(), "readiness_review_reused")), 0)
 }
 
-func TestShapeUndefinedStepGoesBackToTheShaperAndStaysNotReady(t *testing.T) {
+func TestShapeUndefinedStepGoesBackToTheShaperAndStopsWithoutProgress(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpAck("c2"), shpAck("c3"))
 	f.setReport("UNDEFINED", 1)
 	exit, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpEq(t, "exit", exit, 1)
 	shpContains(t, "lines", strings.Join(e.Lines, "\n"), "acceptance.feature line 3: undefined step: Given is-even: the number 4\nacceptance.feature line 4: undefined step: Then is-even: it is even\nacceptance.feature line 6: undefined step: Given is-even: the number 3\nacceptance.feature line 7: undefined step: Then is-even: it is not even")
 	reqs := f.Prov.requests()
@@ -1319,7 +1321,7 @@ func TestFailedShapeBlocksApprovalUntilSuccessfulRetry(t *testing.T) {
 	}
 	f.setReport("UNDEFINED", 1)
 	_, err := f.shape("Add calc.is_even(n).")
-	shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	shpWantError(t, err, "intent", "no_progress", "", 1)
 	f.setReport("FAILED", 1)
 	check := func(h string) {
 		t.Helper()
@@ -1361,7 +1363,7 @@ func TestDeletingFailedDraftStartsNewShapeLifecycle(t *testing.T) {
 	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpAck("c2"), shpAck("c3"))
 	f.setReport("UNDEFINED", 1)
 	_, err := f.shape("Add calc.is_even(n).")
-	shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	shpWantError(t, err, "intent", "no_progress", "", 1)
 	if err := os.RemoveAll(filepath.Join(f.Root, project.IntentDir(shpSlug))); err != nil {
 		t.Fatal(err)
 	}

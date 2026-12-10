@@ -5,22 +5,12 @@ import (
 	"testing"
 )
 
-// A first reference failure is no repeated failure and never ends the shaping, whatever was
-// refused before; a second one ends it.
-func TestRetryBudgetReferenceFailureGetsOneExtraRound(t *testing.T) {
+func TestRetryBudgetReferenceFailureFollowsProgressRule(t *testing.T) {
 	b := retryBudget{limit: submissionRetryLimit}
-	set := []gateProblems{{gate: contractGate, problems: []string{"a"}}}
-	for i := 0; i < 2*submissionRetryLimit-1; i++ {
-		b.refuse("readiness")
-	}
-	if b.refuseReference(set, false) {
-		t.Fatal("the first reference failure ended the shaping")
-	}
-	if b.consecutive != 1 {
-		t.Errorf("consecutive = %d, want 1: a first reference failure is not a repeat", b.consecutive)
-	}
-	if !b.refuseReference(set, true) {
-		t.Error("the second reference failure did not end the shaping")
+	a := []gateProblems{{gate: contractGate, problems: []string{"a"}}}
+	changed := []gateProblems{{gate: contractGate, problems: []string{"b"}}}
+	if b.refuseSet(a) || b.refuseSet(changed) || b.refuseSet(changed) || !b.refuseSet(changed) {
+		t.Fatal("reference failures must stop only after two unchanged repeats")
 	}
 }
 

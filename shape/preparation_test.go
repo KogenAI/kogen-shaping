@@ -30,20 +30,16 @@ func TestPreparationFailures(t *testing.T) {
 	and := prepStep("And ", "more", 6)
 	frames := "\n    at Object.<anonymous> (steps.js:15:10)\n    at run (x.js:1:1)"
 	t.Run("a Given step is refused with its item, output and not-run steps", func(t *testing.T) {
-		sc := prepScenario([]verify.StepRecord{given, when, then}, []verify.StepRecord{when, then},
-			"acceptance.feature line 3: Given a packet\nAssertionError [ERR_ASSERTION]: fixturecheck exit=2\nmissing kind=packet"+frames)
+		sc := prepScenario([]verify.StepRecord{given, when, then}, []verify.StepRecord{when, then}, "acceptance.feature line 3: Given a packet\nAssertionError [ERR_ASSERTION]: fixturecheck exit=2\nmissing kind=packet"+frames)
 		got := prepJudge(sc)
 		if len(got) != 1 {
 			t.Fatalf("failures = %v", got)
 		}
 		want := []string{
 			"- Count (acceptance.feature line 2): acceptance.feature line 3: Given a packet failed (a Given step); acceptance exit 1",
-			"  AssertionError [ERR_ASSERTION]: fixturecheck exit=2",
-			"  missing kind=packet",
-			"  " + "    at Object.<anonymous> (steps.js:15:10)",
-			"  " + "    at run (x.js:1:1)",
-			"  not run: acceptance.feature line 4: When I count",
-			"  not run: acceptance.feature line 5: Then the count is 2",
+			"  AssertionError [ERR_ASSERTION]: fixturecheck exit=2", "  missing kind=packet",
+			"  " + "    at Object.<anonymous> (steps.js:15:10)", "  " + "    at run (x.js:1:1)",
+			"  not run: acceptance.feature line 4: When I count", "  not run: acceptance.feature line 5: Then the count is 2",
 		}
 		shpEq(t, "item", strings.Join(got[0].items, "\n"), strings.Join(want, "\n"))
 		shpEq(t, "signature", got[0].signature, "AssertionError [ERR_ASSERTION]: fixturecheck exit=2\nmissing kind=packet")
@@ -110,8 +106,7 @@ func TestPreparationFailures(t *testing.T) {
 		}
 	})
 	t.Run("a When or Then failure is refused only as an earlier refused signature, whatever its frames", func(t *testing.T) {
-		sc := prepScenario([]verify.StepRecord{given, when, then}, []verify.StepRecord{then},
-			"acceptance.feature line 4: When I count\nAssertionError: fixturecheck exit=2\nmissing kind=packet\n    at Object.<anonymous> (steps.js:17:10)  ")
+		sc := prepScenario([]verify.StepRecord{given, when, then}, []verify.StepRecord{then}, "acceptance.feature line 4: When I count\nAssertionError: fixturecheck exit=2\nmissing kind=packet\n    at Object.<anonymous> (steps.js:17:10)  ")
 		if got := prepJudge(sc); len(got) != 0 {
 			t.Fatalf("no earlier signature: %v", got)
 		}
@@ -148,7 +143,7 @@ func TestShapePreparationGate(t *testing.T) {
 	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpSubmit("c2", shpFiles()), shpSubmit("c3", shpFiles()))
 	f.setReport("PREPARATION_FAILED", 1)
 	exit, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpEq(t, "exit", exit, 1)
 	reqs := f.Prov.requests()
 	first := shpOutputs(reqs[1])["c1"]

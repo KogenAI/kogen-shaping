@@ -14,7 +14,6 @@ import (
 
 // qcPayload is a question check answer with the given items.
 func qcPayload(items ...any) map[string]any { return map[string]any{"items": items} }
-
 func qcItem(number any, class string) map[string]any {
 	return map[string]any{"number": number, "class": class, "why": "w"}
 }
@@ -25,7 +24,7 @@ func TestParseQuestionCheck(t *testing.T) {
 		name string
 		args map[string]any
 		n    int
-		want string // the invalid reason; "" for a valid answer
+		want string
 	}{
 		{"native int64, in order", qcPayload(qcItem(int64(1), "ui_ux"), qcItem(int64(2), "technical")), 2, ""},
 		{"external float64, any order", qcPayload(qcItem(float64(2), "handoff"), qcItem(float64(1), "environment")), 2, ""},
@@ -94,16 +93,7 @@ func TestEvidenceMarkers(t *testing.T) {
 		t.Errorf("split: %q", got)
 	}
 	items := map[string]evidenceItem{
-		"lib/a.rb":        {path: "lib/a.rb"},
-		"`lib/a.rb`":      {path: "lib/a.rb"},
-		"lib/":            {path: "lib/"},
-		"ran `ls; pwd`":   {command: "ls; pwd"},
-		"":                {empty: true},
-		" ":               {empty: true},
-		"``":              {empty: true},
-		"ran ``":          {command: "", empty: true},
-		"ran ls":          {path: "ran ls"},
-		"ran `a` and `b`": {command: "a` and `b"},
+		"lib/a.rb": {path: "lib/a.rb"}, "`lib/a.rb`": {path: "lib/a.rb"}, "lib/": {path: "lib/"}, "ran `ls; pwd`": {command: "ls; pwd"}, "": {empty: true}, " ": {empty: true}, "``": {empty: true}, "ran ``": {command: "", empty: true}, "ran ls": {path: "ran ls"}, "ran `a` and `b`": {command: "a` and `b"},
 	}
 	for in, want := range items {
 		if got := parseEvidenceItem(in); got != want {
@@ -135,14 +125,7 @@ const qcToolJSON = `{"type":"function","name":"submit_question_check","strict":t
 
 func TestShapeQuestionCheckRequestAndPublication(t *testing.T) {
 	parallel(t)
-	f := newShpFx(t,
-		shpSubmit("q1", map[string]any{"questions": []any{
-			shpKindQuestion("handoff", "Sign in to the provider"),
-			shpQuestion("Which wording?", "keep", "shorter"),
-		}}),
-		shpQuestionCheck("c1", "handoff", "ui_ux"),
-		shpSubmit("q2", map[string]any{"questions": []any{shpQuestion("Which icon?", "star", "heart")}}),
-		shpUI(1))
+	f := newShpFx(t, shpSubmit("q1", map[string]any{"questions": []any{shpKindQuestion("handoff", "Sign in to the provider"), shpQuestion("Which wording?", "keep", "shorter")}}), shpQuestionCheck("c1", "handoff", "ui_ux"), shpSubmit("q2", map[string]any{"questions": []any{shpQuestion("Which icon?", "star", "heart")}}), shpUI(1))
 	exit, err := f.shape("Add calc.is_even(n).")
 	if err != nil || exit != 5 {
 		t.Fatalf("exit %d, err %v", exit, err)
@@ -159,8 +142,7 @@ func TestShapeQuestionCheckRequestAndPublication(t *testing.T) {
 	shpEq(t, "question checks", len(checks), 2)
 	first := checks[0]
 	shpEq(t, "instructions", first["instructions"].(string), questionInstructions)
-	if !strings.HasPrefix(questionInstructions, "You check the questions a shaper wants to ask the user about one feature request.") ||
-		!strings.HasSuffix(questionInstructions, "\nAnswer by calling submit_question_check.") {
+	if !strings.HasPrefix(questionInstructions, "You check the questions a shaper wants to ask the user about one feature request.") || !strings.HasSuffix(questionInstructions, "\nAnswer by calling submit_question_check.") {
 		t.Fatalf("instructions %q", questionInstructions)
 	}
 	var want, got any
@@ -171,11 +153,8 @@ func TestShapeQuestionCheckRequestAndPublication(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tool %v, want %v", got, want)
 	}
-	shpEq(t, "first input", qcText(first), "Slug: is-even\n\n# Request\n\nAdd calc.is_even(n).\n\n# Earlier questions and answers\n\nnone\n\n# Questions\n\n"+
-		"1. Sign in to the provider\n   a) Yes\n   b) No\n   kind: handoff\n2. Which wording?\n   a) keep\n   b) shorter")
-	shpEq(t, "second input", qcText(checks[1]), "Slug: is-even\n\n# Request\n\nAdd calc.is_even(n).\n\n# Earlier questions and answers\n\n"+
-		"Round 1:\n1. Sign in to the provider\n   a) Yes\n   b) No\n   answer: 1: done\n2. Which wording?\n   a) keep\n   b) shorter\n   answer: 2: b\n\n# Questions\n\n"+
-		"1. Which icon?\n   a) star\n   b) heart")
+	shpEq(t, "first input", qcText(first), "Slug: is-even\n\n# Request\n\nAdd calc.is_even(n).\n\n# Earlier questions and answers\n\nnone\n\n# Questions\n\n"+"1. Sign in to the provider\n   a) Yes\n   b) No\n   kind: handoff\n2. Which wording?\n   a) keep\n   b) shorter")
+	shpEq(t, "second input", qcText(checks[1]), "Slug: is-even\n\n# Request\n\nAdd calc.is_even(n).\n\n# Earlier questions and answers\n\n"+"Round 1:\n1. Sign in to the provider\n   a) Yes\n   b) No\n   answer: 1: done\n2. Which wording?\n   a) keep\n   b) shorter\n   answer: 2: b\n\n# Questions\n\n"+"1. Which icon?\n   a) star\n   b) heart")
 	if first["prompt_cache_key"] == nil || first["prompt_cache_key"] == f.Prov.requests()[0]["prompt_cache_key"] {
 		t.Fatal("the question check has its own conversation identity")
 	}
@@ -190,34 +169,25 @@ func TestShapeQuestionCheckRequestAndPublication(t *testing.T) {
 }
 
 const qcEnvironmentInstruction = "record a Decision and continue: proceed without it, with the stand-in the repository shows or one the Intent specifies, as - <decision> (assumption: <the uncertainty>) (source: request); Shape stops only for environment questions that cite, as (evidence: <repository path>) or (evidence: ran `<command>`) in the question, what this shaping read or ran that shows the Intent or its acceptance cannot be written or run without the item"
-
 const qcHeadline = "Question check: %s question(s) are not UI/UX choices left to the user; nothing was asked. Investigate and decide each one yourself: read the repository or run a probe, then record a Decisions line that cites what you read or ran before its source tag, as - <decision> (evidence: <repository path>) (source: request) or - <decision> (evidence: ran `<command>`) (source: request). Where the repository has no evidence or conflicting evidence, record the uncertainty you decided under instead, as - <decision> (assumption: <the uncertainty>) (source: request); the user confirms or reverses it at approval. Ask the user only UI/UX questions that the request and the answers leave open, or a mandatory authentication or security handoff."
 
 func TestShapeQuestionCheckRefusesTheWholeSubmission(t *testing.T) {
 	parallel(t)
 	qs := []any{shpQuestion("Which wording?", "keep", "shorter"), shpQuestion("Which engine?"), shpQuestion("Settled?"), shpQuestion("Charge past-due?"), shpQuestion("Is there a stub?"), shpQuestion("Is the CLI installed?")}
-	f := newShpFx(t,
-		shpSubmit("q1", map[string]any{"questions": qs}),
-		shpQuestionCheck("c1", "ui_ux", "technical", "answered", "product_policy", "repository_fact", "environment"),
-		shpSubmit("q2", map[string]any{"questions": qs[:1]}),
-		shpUI(1))
+	f := newShpFx(t, shpSubmit("q1", map[string]any{"questions": qs}), shpQuestionCheck("c1", "ui_ux", "technical", "answered", "product_policy", "repository_fact", "environment"), shpSubmit("q2", map[string]any{"questions": qs[:1]}), shpUI(1))
 	exit, err := f.shape("Add calc.is_even(n).")
 	if err != nil || exit != 5 {
 		t.Fatalf("exit %d, err %v", exit, err)
 	}
 	reqs := shpShaperRequests(f.Prov.requests())
-	wantFeedback := strings.Join([]string{
-		strings.Replace(qcHeadline, "%s", "5 of 6", 1),
+	wantFeedback := strings.Join([]string{strings.Replace(qcHeadline, "%s", "5 of 6", 1),
 		"- question 2 (technical): Which engine? | why: a technical question | decide it from what the repository and the request establish",
 		"- question 3 (answered): Settled? | why: a answered question | the request or an earlier answer settles it; follow it and keep its (source: request) or (source: answer N)",
 		"- question 4 (product_policy): Charge past-due? | why: a product_policy question | decide it from what the repository and the request establish",
 		"- question 5 (repository_fact): Is there a stub? | why: a repository_fact question | decide it from what the repository and the request establish",
-		"- question 6 (environment): Is the CLI installed? | why: a environment question | " + qcEnvironmentInstruction,
-	}, "\n")
+		"- question 6 (environment): Is the CLI installed? | why: a environment question | " + qcEnvironmentInstruction}, "\n")
 	shpEq(t, "feedback", shpOutputs(reqs[1])["q1"], wantFeedback)
-	// The refusal saved no round and printed nothing; the UI/UX question went through afterwards.
-	shpEq(t, "stdout", f.Stdout.String(), "Questions for is-even:\n1. Which wording?\n   a) keep\n   b) shorter\n"+
-		"Answer one per line as <n>: <letter or your words>, e.g. printf '1: a\\n' | kogen intent shape is-even -\nOr enter all: recommended to use every question's recommended option.\n")
+	shpEq(t, "stdout", f.Stdout.String(), "Questions for is-even:\n1. Which wording?\n   a) keep\n   b) shorter\n"+"Answer one per line as <n>: <letter or your words>, e.g. printf '1: a\\n' | kogen intent shape is-even -\nOr enter all: recommended to use every question's recommended option.\n")
 	var state struct {
 		Rounds []map[string]any `json:"rounds"`
 	}
@@ -247,26 +217,18 @@ func TestShapeQuestionRefusalsDoNotSpendPackageAttempts(t *testing.T) {
 	shpEq(t, "question refusals", len(shpNamed(f.events(), "question_check")), 3)
 }
 
-func TestShapeQuestionRefusalsAreTheLastLineOfANotReadyIntent(t *testing.T) {
+func TestShapeQuestionRefusalsAreTheLastLineOfANoProgressIntent(t *testing.T) {
 	parallel(t)
 	bad := shpFilesWithDecisions("- Zero is even. (evidence: nothing/here.rb) (source: request)")
-	f := newShpFx(t, shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Which engine?"), shpQuestion("Charge?")}}), shpQuestionCheck("c1", "technical", "product_policy"),
-		shpSubmit("f1", bad), shpSubmit("f2", bad), shpSubmit("f3", bad))
+	f := newShpFx(t, shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Which engine?"), shpQuestion("Charge?")}}), shpQuestionCheck("c1", "technical", "product_policy"), shpSubmit("f1", bad), shpSubmit("f2", bad), shpSubmit("f3", bad))
 	exit, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpEq(t, "exit", exit, 1)
-	shpContains(t, "lines", strings.Join(e.Lines, "\n"), strings.Join([]string{
-		"- decision 1: nothing/here.rb is not a file or directory tracked at HEAD",
-		"earliest unresolved refusal (attempt 1, gate question_check):",
-		"- question 1 (technical): Which engine? | why: a technical question | decide it from what the repository and the request establish",
-		"- question 2 (product_policy): Charge? | why: a product_policy question | decide it from what the repository and the request establish",
-		"question check refusals: technical x1, product_policy x1",
-	}, "\n"))
+	shpContains(t, "lines", strings.Join(e.Lines, "\n"), strings.Join([]string{"- decision 1: nothing/here.rb is not a file or directory tracked at HEAD", "earliest unresolved refusal (attempt 1, gate question_check):", "- question 1 (technical): Which engine? | why: a technical question | decide it from what the repository and the request establish", "- question 2 (product_policy): Charge? | why: a product_policy question | decide it from what the repository and the request establish", "question check refusals: technical x1, product_policy x1"}, "\n"))
 }
 
 // qcWeather is a tracked file the evidenced questions cite.
 const qcWeather = "// The weather client. No fake client exists: every call reaches the live service.\nexports.client = function () {}\n"
-
 const qcRead = "lib/weather.js"
 
 func qcCommit(f *shpFx) {
@@ -285,10 +247,7 @@ func TestShapeEnvironmentQuestions(t *testing.T) {
 	prerequisite := func(id string) shpStep {
 		return shpQuestionCheck(id, "environment_prerequisite", "environment_prerequisite")
 	}
-	faultLines := []string{
-		"- Is a key set? (evidence: lib/weather.js)", "  blocks: a environment_prerequisite question", "  evidence: lib/weather.js",
-		"- Is the CLI installed? (evidence: lib/weather.js)", "  blocks: a environment_prerequisite question", "  evidence: lib/weather.js",
-	}
+	faultLines := []string{"- Is a key set? (evidence: lib/weather.js)", "  blocks: a environment_prerequisite question", "  evidence: lib/weather.js", "- Is the CLI installed? (evidence: lib/weather.js)", "  blocks: a environment_prerequisite question", "  evidence: lib/weather.js"}
 	fault := func(t *testing.T, f *shpFx, exit int, err error) {
 		t.Helper()
 		e := shpWantError(t, err, "environment", "shape_environment", "", 3)
@@ -300,7 +259,6 @@ func TestShapeEnvironmentQuestions(t *testing.T) {
 		}
 	}
 	envCheck := func(id string) shpStep { return shpQuestionCheck(id, "environment", "environment") }
-
 	t.Run("an environment-only refusal is feedback to record a Decision, then the shaper proceeds", func(t *testing.T) {
 		parallel(t)
 		f := newShpFx(t, shpSubmit("q1", plain), envCheck("c1"), shpSubmit("c2", shpFiles()), shpAck("c3"))
@@ -356,8 +314,7 @@ func TestShapeEnvironmentQuestions(t *testing.T) {
 	})
 	t.Run("another class in the submission is no environment fault", func(t *testing.T) {
 		parallel(t)
-		f := newShpFx(t, read, shpSubmit("q1", cited), shpQuestionCheck("c1", "environment_prerequisite", "technical"), shpSubmit("q2", cited), shpQuestionCheck("c2", "environment_prerequisite", "technical"),
-			shpSubmit("q3", cited), shpQuestionCheck("c3", "environment_prerequisite", "technical"), shpSubmit("valid", shpFiles()), shpAck("ack"))
+		f := newShpFx(t, read, shpSubmit("q1", cited), shpQuestionCheck("c1", "environment_prerequisite", "technical"), shpSubmit("q2", cited), shpQuestionCheck("c2", "environment_prerequisite", "technical"), shpSubmit("q3", cited), shpQuestionCheck("c3", "environment_prerequisite", "technical"), shpSubmit("valid", shpFiles()), shpAck("ack"))
 		qcCommit(f)
 		exit, err := f.shape("Add calc.is_even(n).")
 		if err != nil || exit != 0 {
@@ -384,9 +341,7 @@ func TestShapeQuestionCheckCitedEvidence(t *testing.T) {
 	t.Run("native reads and probes are shown, the rest with their reason", func(t *testing.T) {
 		parallel(t)
 		question := "Needed? (evidence: lib/weather.js; ran `" + probe + "`; lib/other.js; lib/weather.js; nope.js; lib/; lib; drafts/; ran `echo hi`)"
-		f := newShpFx(t,
-			shpAnswer(shpCall("r1", "read_file", map[string]any{"path": "./lib/weather.js"}), shpCall("p1", "probe", map[string]any{"command": probe})),
-			ask(question), shpUI(1))
+		f := newShpFx(t, shpAnswer(shpCall("r1", "read_file", map[string]any{"path": "./lib/weather.js"}), shpCall("p1", "probe", map[string]any{"command": probe})), ask(question), shpUI(1))
 		qcCommit(f)
 		f.write("lib/other.js", "other\n")
 		f.git("add", "-A")
@@ -405,8 +360,7 @@ func TestShapeQuestionCheckCitedEvidence(t *testing.T) {
 			"Question 1 cites lib/: not shown (lib/ is a directory; cite the files this shaping read)",
 			"Question 1 cites lib: not shown (lib is a directory; cite the files this shaping read)",
 			"Question 1 cites drafts/: not shown (drafts/ is not a file tracked at HEAD)",
-			"Question 1 cites ran `echo hi`: not shown (no probe of this shaping ran `echo hi`)",
-		}, "\n\n")
+			"Question 1 cites ran `echo hi`: not shown (no probe of this shaping ran `echo hi`)"}, "\n\n")
 		i := strings.Index(text, "\n\n# Cited evidence\n\n")
 		if i < 0 {
 			t.Fatalf("input %q", text)
@@ -424,17 +378,9 @@ func TestExternalShapeQuestionCheckCitedEvidence(t *testing.T) {
 		link   bool
 		want   string
 	}{
-		{"the checkout text of a tracked file the session inspected, and no command output", false, false,
-			"Question 1 cites lib/weather.js (read from the checkout):\n1\t// The weather client. No fake client exists: every call reaches the live service.\n2\texports.client = function () {}\n\n" +
-				"Question 1 cites ran `ls`: not shown (Kogen keeps no output of the external session's commands)\n\n" +
-				"Question 1 cites nope.js: not shown (nope.js is not a file tracked at HEAD)"},
-		{"a session that read nothing", true, false,
-			"Question 1 cites lib/weather.js: not shown (this shaping's session read nothing, so lib/weather.js was not read)\n\n" +
-				"Question 1 cites ran `ls`: not shown (Kogen keeps no output of the external session's commands)\n\n" +
-				"Question 1 cites nope.js: not shown (nope.js is not a file tracked at HEAD)"},
-		{"a tracked symlink to a file outside the checkout is not read, and a regular file beside it is shown", false, true,
-			"Question 1 cites lib/weather.js (read from the checkout):\n1\t// The weather client. No fake client exists: every call reaches the live service.\n2\texports.client = function () {}\n\n" +
-				"Question 1 cites lib/secret.js: not shown (lib/secret.js is a symbolic link)"},
+		{"the checkout text of a tracked file the session inspected, and no command output", false, false, "Question 1 cites lib/weather.js (read from the checkout):\n1\t// The weather client. No fake client exists: every call reaches the live service.\n2\texports.client = function () {}\n\n" + "Question 1 cites ran `ls`: not shown (Kogen keeps no output of the external session's commands)\n\n" + "Question 1 cites nope.js: not shown (nope.js is not a file tracked at HEAD)"},
+		{"a session that read nothing", true, false, "Question 1 cites lib/weather.js: not shown (this shaping's session read nothing, so lib/weather.js was not read)\n\n" + "Question 1 cites ran `ls`: not shown (Kogen keeps no output of the external session's commands)\n\n" + "Question 1 cites nope.js: not shown (nope.js is not a file tracked at HEAD)"},
+		{"a tracked symlink to a file outside the checkout is not read, and a regular file beside it is shown", false, true, "Question 1 cites lib/weather.js (read from the checkout):\n1\t// The weather client. No fake client exists: every call reaches the live service.\n2\texports.client = function () {}\n\n" + "Question 1 cites lib/secret.js: not shown (lib/secret.js is a symbolic link)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -571,36 +517,19 @@ func TestExternalShapeQuestionCheck(t *testing.T) {
 }
 
 // ---- (evidence: ...) in the Decisions ----
-
 const evHeadline = "Decision evidence: %d problem(s) with what the Decisions cite; nothing was published. A Decision's (evidence: ...) names files this shaping read or directories it listed, tracked at HEAD, or ran `<command>` for a command this shaping ran, separated by \"; \". Where the repository has no evidence or conflicting evidence, mark the Decision (assumption: <the uncertainty you decided under>) instead. Resubmitting this candidate unchanged is refused again."
 
 func TestShapeDecisionEvidenceNative(t *testing.T) {
 	parallel(t)
-	bad := shpFilesWithDecisions(
-		"- Zero is even. (evidence: README.md; features/steps/; `calc.js`) (source: request)",
-		"- Negatives are even too. (evidence: nothing/here.rb; lib/) (source: request)",
-		"- Odd numbers are not. (evidence: README.md; ; ran `true`) (source: request)",
-		"- Floats raise. (evidence: ran `uname -a`; ran `echo \"(x)\"`) (source: request)")
+	bad := shpFilesWithDecisions("- Zero is even. (evidence: README.md; features/steps/; `calc.js`) (source: request)", "- Negatives are even too. (evidence: nothing/here.rb; lib/) (source: request)", "- Odd numbers are not. (evidence: README.md; ; ran `true`) (source: request)", "- Floats raise. (evidence: ran `uname -a`; ran `echo \"(x)\"`) (source: request)")
 	probe := shpAnswer(shpCall("p1", "probe", map[string]any{"command": `echo "(x)"`}))
 	inspect := shpAnswer(shpCall("p2", "list_files", map[string]any{"path": "./features"}), shpCall("p3", "read_file", map[string]any{"path": "./calc.js"}))
-	good := shpFilesWithDecisions(
-		"- Zero is even. (evidence: README.md; features/steps/; `calc.js`) (source: request)",
-		"- Floats raise. (evidence: ran `echo \"(x)\"`) (evidence: `README.md`) (source: request)",
-		"- Plain decisions need no evidence. (source: request)")
+	good := shpFilesWithDecisions("- Zero is even. (evidence: README.md; features/steps/; `calc.js`) (source: request)", "- Floats raise. (evidence: ran `echo \"(x)\"`) (evidence: `README.md`) (source: request)", "- Plain decisions need no evidence. (source: request)")
 	f := newShpFx(t, probe, shpSubmit("c1", bad), shpSubmit("c2", bad), inspect, shpSubmit("c3", good), shpAck("c4"))
 	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 	}
-	want := strings.Join([]string{
-		strings.Replace(evHeadline, "%d", "7", 1),
-		"- decision 1: this shaping did not list features/steps/",
-		"- decision 1: this shaping did not read calc.js",
-		"- decision 2: nothing/here.rb is not a file or directory tracked at HEAD",
-		"- decision 2: lib/ is not a file or directory tracked at HEAD",
-		"- decision 3: an empty (evidence: ...) item",
-		"- decision 3: no probe of this shaping ran `true`",
-		"- decision 4: no probe of this shaping ran `uname -a`",
-	}, "\n")
+	want := strings.Join([]string{strings.Replace(evHeadline, "%d", "7", 1), "- decision 1: this shaping did not list features/steps/", "- decision 1: this shaping did not read calc.js", "- decision 2: nothing/here.rb is not a file or directory tracked at HEAD", "- decision 2: lib/ is not a file or directory tracked at HEAD", "- decision 3: an empty (evidence: ...) item", "- decision 3: no probe of this shaping ran `true`", "- decision 4: no probe of this shaping ran `uname -a`"}, "\n")
 	reqs := f.Prov.requests()
 	out := shpOutputs(reqs[len(reqs)-2])
 	shpEq(t, "first refusal", out["c1"], want)
@@ -621,8 +550,7 @@ func TestEvidenceProblemsExternalRead(t *testing.T) {
 	sh := &shaping{repo: f.Repo, ext: &shapeExec{t: t}}
 	got, err := sh.evidenceProblems(intent)
 	shpEq(t, "err", err, nil)
-	shpEq(t, "unread", strings.Join(got, "\n"),
-		"- decision 1: this shaping's session read nothing, so calc.js was not read\n- decision 1: this shaping's session read nothing, so features/steps/ was not read")
+	shpEq(t, "unread", strings.Join(got, "\n"), "- decision 1: this shaping's session read nothing, so calc.js was not read\n- decision 1: this shaping's session read nothing, so features/steps/ was not read")
 	sh.inspected = true
 	got, err = sh.evidenceProblems(intent)
 	shpEq(t, "err", err, nil)
@@ -645,9 +573,8 @@ func TestShapeDecisionEvidenceExternal(t *testing.T) {
 				}
 				return
 			}
-			shpWantError(t, err, "intent", "not_ready", "", 1)
-			shpEq(t, "feedback", strings.SplitN(noTimeLine(x.inputs[1].Feedback), "\n\nCumulative proposal manifest: ", 2)[0],
-				strings.Replace(evHeadline, "%d", "1", 1)+"\n- decision 1: this shaping's session ran no command, so `pytest -q` was not run")
+			shpWantError(t, err, "intent", "no_progress", "", 1)
+			shpEq(t, "feedback", strings.SplitN(noTimeLine(x.inputs[1].Feedback), "\n\nCumulative proposal manifest: ", 2)[0], strings.Replace(evHeadline, "%d", "1", 1)+"\n- decision 1: this shaping's session ran no command, so `pytest -q` was not run")
 		})
 	}
 }

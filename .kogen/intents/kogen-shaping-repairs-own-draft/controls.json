@@ -1,0 +1,1 @@
+{"deferred":"The correct implementation changes Shape's retry budget and refusal-item progress rule, the end-of-run failure (intent/no_progress), the decision check's payload schema and instructions (request_contradictions) and many existing retry tests across shape/*.go; writing it honestly as a control overlay is larger than the shaping budget allows, so the Build writes it."}

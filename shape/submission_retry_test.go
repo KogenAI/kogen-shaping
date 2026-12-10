@@ -44,6 +44,7 @@ func retryShape(t *testing.T, invalid int, success bool) {
 }
 func TestSubmissionRetryFixed(t *testing.T) {
 	parallel(t)
+	// Identical validation problems stop after two reminders; repairing them succeeds.
 	retryShape(t, 2, true)
 	retryShape(t, 3, false)
 }
@@ -136,42 +137,39 @@ func TestRetryGateProgressShapeConversation(t *testing.T) {
 	badDecision := dlAsk("Which wording?", map[string]any{"decision": "unsupported"})
 	outside := map[string]any{"files": []any{map[string]any{"path": "calc.js", "content": "x"}}}
 	for _, external := range []bool{false, true} {
-		for _, totalCap := range []bool{false, true} {
-			t.Run(fmt.Sprintf("external=%v/cap=%v", external, totalCap), func(t *testing.T) {
-				gates := []string{"decision_record", "validation", "decision_record"}
-				if totalCap {
-					gates = []string{"decision_record", "validation", "decision_record", "validation", "decision_record", "validation"}
-				}
+		counts := []int{3, 7}
+		if external {
+			counts = []int{3}
+		} // The executor's per-run round limit is unchanged.
+		for _, refusals := range counts {
+			t.Run(fmt.Sprintf("external=%v/refusals=%d", external, refusals), func(t *testing.T) {
+				var gates []string
 				var steps []shpStep
 				var rounds []func(int, string) (executor.RoundResult, error)
-				for i, g := range gates {
-					v := outside
-					if g == "decision_record" {
-						v = badDecision
+				for i := 0; i < refusals; i++ {
+					g, v := "validation", outside
+					if i%2 == 0 {
+						g, v = "decision_record", badDecision
 					}
+					gates = append(gates, g)
 					steps = append(steps, shpSubmit(fmt.Sprint(i), v))
 					rounds = append(rounds, result(v))
 				}
-				if !totalCap {
-					steps = append(steps, shpSubmit("valid", shpFiles()), shpAck("ack"))
-					rounds = append(rounds, result(shpFiles()), result(shpFiles()))
-				}
+				steps = append(steps, shpSubmit("valid", shpFiles()), shpAck("ack"))
+				rounds = append(rounds, result(shpFiles()), result(shpFiles()))
 				f := newShpFx(t, steps...)
 				f.newSession()
 				in := ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: "Add calc.is_even(n).", Client: f.Client}
-				var x *shapeExec
 				if external {
 					f.useExternalShape()
-					x = &shapeExec{t: t, rounds: rounds}
+					x := &shapeExec{t: t, rounds: rounds}
 					in.External = x.external()
 				}
 				exit, err := Shape(context.Background(), f.S, in)
-				if totalCap {
-					shpWantError(t, err, "shape", "invalid_output", "after 3 attempts", 1)
-					shpEq(t, "exit", exit, 1)
-				} else if err != nil || exit != 0 {
+				if err != nil || exit != 0 {
 					t.Fatalf("exit %d: %v", exit, err)
 				}
+				shpEq(t, "published", f.read(refIntentPath), shpScopedIntentMD)
 				events := shpNamed(f.events(), "submission_refused")
 				shpEq(t, "refusals", len(events), len(gates))
 				for i, g := range gates {

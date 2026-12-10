@@ -646,7 +646,6 @@ func (sh *shaping) contractRefusal(hash string) (string, outcome, bool) {
 	}
 	lines := confirmed.all()
 	sh.contractLines = lines
-	sh.referenceRefusal = len(confirmed.reference) > 0
 	sh.refusedWithPath(contractGate, lines, confirmed.path)
 	return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, true
 }

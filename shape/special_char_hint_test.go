@@ -34,7 +34,7 @@ func TestSpecialCharHintRegression(t *testing.T) {
 			f := newShpFx(t, shpSubmit("c1", candidate), shpSubmit("c2", candidate), shpSubmit("c3", candidate))
 			f.newSession()
 			_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: "Explain undefined literal steps.", Client: f.Client})
-			problem := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+			problem := shpWantError(t, err, "intent", "no_progress", "the draft repeats the same refusal for an unchanged statement or problem:", 1)
 			feedback := strings.Join(problem.Lines, "\n")
 			if !strings.Contains(feedback, "undefined step:") {
 				t.Fatalf("did not reach undefined step: %s", feedback)
@@ -93,7 +93,7 @@ func TestSpecialCharHintOnce(t *testing.T) {
 	f := newShpFx(t, shpSubmit("c1", candidate), shpSubmit("c2", candidate), shpSubmit("c3", candidate))
 	f.newSession()
 	_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: "Explain undefined literal steps.", Client: f.Client})
-	problem := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	problem := shpWantError(t, err, "intent", "no_progress", "the draft repeats the same refusal for an unchanged statement or problem:", 1)
 	feedback := strings.Join(problem.Lines, "\n")
 	if strings.Count(feedback, "Cucumber Expressions read") != 1 {
 		t.Fatalf("expected one hint: %s", feedback)

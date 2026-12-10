@@ -96,12 +96,12 @@ func TestUnwrittenTestsAreRefusedAlsoUnchangedAndABehaviouralPackageIsPublished(
 	shpContains(t, "instructions", instructions, unwrittenTestGuidance)
 }
 
-func TestUnwrittenTestsThreeTimesEndNotReadyWithTheItems(t *testing.T) {
+func TestUnwrittenTestsThreeTimesEndNoProgressWithTheItems(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpSubmit("c2", shpFiles()), shpSubmit("c3", shpFiles()))
 	f.unwrittenReport()
 	exit, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpEq(t, "exit", exit, 1)
 	shpContains(t, "lines", strings.Join(e.Lines, "\n"), "- Even numbers (line 2): TestWidgetDoubles: did not run (no tests to run)")
 	shpEq(t, "requests", len(f.Prov.requests()), 3)
@@ -120,7 +120,7 @@ func TestExternalShapeReceivesTheUnwrittenTestsRefusalAsFeedback(t *testing.T) {
 	f.unwrittenReport()
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(shpFiles()), result(shpFiles())}}
 	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
-	shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	shpWantError(t, err, "intent", "no_progress", "", 1)
 	shpEq(t, "exit", exit, 1)
 	shpEq(t, "rounds", x.calls, 3)
 	for i, in := range x.inputs[1:] {

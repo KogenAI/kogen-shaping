@@ -707,12 +707,12 @@ func TestContractCheckEnvironmentFindings(t *testing.T) {
 			t.Fatal("a refuted or unevidenced environment finding refused the candidate")
 		}
 	})
-	t.Run("a not-ready end writes the record and approval refuses the hash", func(t *testing.T) {
+	t.Run("a no-progress end writes the record and approval refuses the hash", func(t *testing.T) {
 		parallel(t)
 		f := newShpFx(t, shpSubmit("c1", shpFiles()), ccIntentOnly("c2"), ccIntentOnly("c3"))
 		f.Prov.contract = []shpStep{ccEnvReview("r1", ccEnvFindingArgs("Even numbers", ccEnvOutput)), ccConfirm("v1", ccVerdict(1, "confirmed", "the copy was not prepared"))}
 		exit, err := f.shape("Add calc.is_even(n).")
-		e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+		e := shpWantError(t, err, "intent", "no_progress", "", 1)
 		item := strings.Split(ccEnvRefusal, "\n")[1]
 		if exit != 1 || !strings.Contains(strings.Join(e.Lines, "\n"), item) {
 			t.Fatalf("exit %d lines %q", exit, e.Lines)
@@ -847,14 +847,14 @@ func TestContractCheckReadOnlyToolRoundsAndIncompleteReviews(t *testing.T) {
 	})
 }
 
-// ---- integration: not ready, the record and approval ----
+// ---- integration: no progress, the record and approval ----
 
-func TestContractCheckKeptContradictionEndsNotReadyAndApprovalRefusesIt(t *testing.T) {
+func TestContractCheckKeptContradictionEndsNoProgressAndApprovalRefusesIt(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t, shpSubmit("c1", shpFiles()), ccIntentOnly("c2"), ccIntentOnly("c3"))
 	f.Prov.contract = []shpStep{ccReview("r1", ccContradiction()), ccConfirm("v1", ccVerdict(1, "confirmed", "four is even"))}
 	exit, err := f.shape("Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	e := shpWantError(t, err, "intent", "no_progress", "", 1)
 	if exit != 1 {
 		t.Fatalf("exit %d", exit)
 	}

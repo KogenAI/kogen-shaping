@@ -93,7 +93,7 @@ Then('is-even: the greeting is {string}', function (greeting) { assert.strictEqu
 				}
 			}
 			if exhaust {
-				e := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+				e := shpWantError(t, err, "intent", "no_progress", "", 1)
 				if !strings.Contains(strings.Join(e.Lines, "\n"), "exit_code features/steps/is-even__empty-name.js") {
 					t.Errorf("remaining: %v", e.Lines)
 				}

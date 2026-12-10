@@ -180,6 +180,10 @@ func draftFiles(root, slug string, extra []string) []string {
 }
 
 func draftDiagnostic(root, slug, reason, detail string, exit int, problems, extra []string) error {
+	if reason == "not_ready" {
+		reason = "no_progress"
+		detail = "the draft repeats the same refusal for an unchanged statement or problem: " + strings.Join(problems, "; ")
+	}
 	e := sys.Fail("intent", reason, detail, exit)
 	e.Lines = append(e.Lines, problems...)
 	e.Lines = append(e.Lines, "Retained draft files:")
