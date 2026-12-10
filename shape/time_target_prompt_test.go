@@ -2,8 +2,6 @@ package shape
 
 import (
 	"encoding/json"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,41 +45,6 @@ func TestTimeTargetPromptTellsShaperToConverge(t *testing.T) {
 		if strings.Contains(ext, "The target is advice, not a stop") || strings.Contains(ext, "{{") {
 			t.Errorf("external guidance for %d minutes keeps the old sentence or an unfilled placeholder", minutes)
 		}
-	}
-}
-
-// TestTimeTargetPromptBudgetStop: three 500 s rounds of refused submissions spend the charged budget
-// before a third request; the time line states the remaining budget.
-func TestTimeTargetPromptBudgetStop(t *testing.T) {
-	w := responsesWire
-	bad := func(p string) shpStep {
-		return w.shapeSubmit(p, map[string]any{"files": []any{map[string]any{"path": p, "content": "x\n"}}})
-	}
-	f := w.newShape(t, bad("a.go"), bad("b.go"), w.readReadme("r3"), w.readReadme("r4"))
-	clock := &shpClock{t: time.Unix(1_800_000_000, 0)}
-	f.Now = clock.now
-	f.Prov.route = func(req map[string]any) *shpStep {
-		if !decisionRequest(req) && !literalRequest(req) {
-			clock.t = clock.t.Add(500 * time.Second)
-		}
-		return nil
-	}
-	_, err := f.shape("Bound shaping.")
-	shpWantError(t, err, "shape", "invalid_output", "the shaper used its 15-minute shaping budget", 1)
-	shpEq(t, "requests", len(f.Prov.requests()), 2)
-	var lines []string
-	for _, r := range f.Prov.requests() {
-		all := timeLineRE.FindAllString(shpBody(r), -1)
-		if len(all) > 0 {
-			lines = append(lines, all[len(all)-1])
-		}
-	}
-	want := []string{
-		"Time: 0 min elapsed, 15 min remaining of the 15-minute shaping budget.",
-		"Time: 8 min 20 s elapsed, 6 min 40 s remaining of the 15-minute shaping budget.",
-	}
-	if !slices.Equal(lines, want) {
-		t.Errorf("time lines = %q, want %q", lines, want)
 	}
 }
 
@@ -154,5 +117,3 @@ func TestTimeTargetPromptShapeTimeEventUnchanged(t *testing.T) {
 		t.Errorf("readiness and static shape_time =\n%s\nwant\n%s", readinessStatic, want)
 	}
 }
-
-var timeLineRE = regexp.MustCompile(`Time: [^"\\]*\.`)

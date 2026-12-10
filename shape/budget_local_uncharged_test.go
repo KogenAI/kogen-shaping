@@ -153,39 +153,6 @@ func TestCheckUnchargedEventField(t *testing.T) {
 	shpEq(t, "check_uncharged_ms", m["check_uncharged_ms"], any(float64(350000)))
 }
 
-// TestWallCeilingBoundary: no request starts at or after 7200 s of wall clock; just below it still
-// starts, and the ceiling stop carries its detail and the budget stop's problem lines.
-func TestWallCeilingBoundary(t *testing.T) {
-	shpEq(t, "ceiling", wallCeiling, 120*time.Minute)
-	sh, clock := luShaping(t)
-	clock.advance(7199000)
-	if sh.sinceStart() >= wallCeiling {
-		t.Fatal("the ceiling reached at 7199 s")
-	}
-	clock.advance(1000)
-	if sh.sinceStart() < wallCeiling {
-		t.Fatal("the ceiling not reached at 7200 s")
-	}
-	stop := ceilingStop(shapingBudget, lastSubmission{}, "", 0, nil, 0, 0)
-	shpEq(t, "kind", stop.kind, outNoTool)
-	shpEq(t, "detail", stop.detail, "the shaping reached its 120-minute wall-clock ceiling")
-	shpEq(t, "budget line", stop.problems[len(stop.problems)-1], budgetFigureLine)
-
-	// The charged budget boundary is unchanged: spent at exactly the budget, not just below it.
-	shpEq(t, "below budget", budgetSpent(shapingBudget, 899*time.Second), false)
-	shpEq(t, "at budget", budgetSpent(shapingBudget, 900*time.Second), true)
-}
-
-// The wall ceiling wins when both limits are reached by the same request.
-func TestCeilingWinsWhenBudgetAlsoSpent(t *testing.T) {
-	f := budgetFx(t, 120*time.Minute, responsesWire.readReadme("first"), responsesWire.readReadme("second"))
-	exit, err := f.shape("Bound shaping.")
-	e := shpWantError(t, err, "shape", "invalid_output", "the shaping reached its 120-minute wall-clock ceiling", 1)
-	shpEq(t, "exit", exit, 1)
-	shpEq(t, "requests", len(f.Prov.requests()), 1)
-	shpEq(t, "detail", e.Detail, "the shaping reached its 120-minute wall-clock ceiling")
-}
-
 // TestDecisionOnlyBudgetLine: a 100 s shaper request followed only by a 60 s decision check is
 // charged 100 s, and the time line states it.
 func TestDecisionOnlyBudgetLine(t *testing.T) {

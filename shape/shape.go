@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -812,7 +813,7 @@ func (sh *shaping) rememberPassed() {
 	sh.passed = p
 }
 
-// handOver ends a shaping that ran out of rounds or time as ready with the last package that
+// handOver ends a shaping that ran out of rounds as ready with the last package that
 // passed, restored as it was checked, carrying its open observations. Without one, stop stands.
 func (sh *shaping) handOver(stop outcome) (outcome, error) {
 	p := sh.passed
@@ -887,7 +888,7 @@ type shaping struct {
 	evidence *evidenceAttachment
 
 	// budget is the charged time this shaping has; zero is the default budget.
-	budget        time.Duration
+	budget        *big.Int
 	started       time.Time
 	startedMS     int64 // the shaping start as a Millis value, the boundary of the charged local check time
 	toolDefs      []any
@@ -966,8 +967,6 @@ type shaping struct {
 	requiredControls []requiredControl
 	reviewProps      []propertyReport // the properties of the last contract review that was complete; nil otherwise
 	lastGate         string           // the gate of the last refused submission
-	modelTime        time.Duration    // the time of the model request that produced the current submissions
-	timedAttempts    []timedAttempt   // every refused submission with its timings, oldest first
 	lastRefusal      []string         // its problem lines as recorded in submission_refused
 	// unresolved are the refusals since the last submission answered with readiness failures.
 	unresolved []shapeRefusal
@@ -1346,7 +1345,12 @@ func (sh *shaping) providerFailed(e *sys.Error) error {
 }
 
 // budgetValue is the budget of this shaping.
-func (sh *shaping) budgetValue() time.Duration { return budgetOr(sh.budget) }
+func (sh *shaping) budgetValue() *big.Int {
+	if sh.budget == nil {
+		return big.NewInt(15)
+	}
+	return sh.budget
+}
 
 // converse runs until a valid submission or the invalid-submission budget ends (SHP-4, SHP-8).
 func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispatch *inputDispatch) (outcome, provider.Usage, error) {
@@ -1367,14 +1371,6 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 	var last lastSubmission
 	var lastAnswer string
 	for {
-		if sh.sinceStart() >= wallCeiling {
-			out, err := sh.handOver(ceilingStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
-			return out, usage, err
-		}
-		if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
-			out, err := sh.handOver(budgetStop(sh.budgetValue(), last, lastAnswer, turns.noTool, sh.chargedTime(), sh.requests, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
-			return out, usage, err
-		}
 		sh.s.Progress(fmt.Sprintf("kogen: shaping (request %d, %d s)", sh.requests+1, sh.elapsed()))
 		t0 := time.Now()
 
@@ -1392,7 +1388,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 		}
 		if !resume {
 			input = append(input, map[string]any{"role": "user", "content": "Cumulative proposal manifest: " + string(enc)},
-				map[string]any{"role": "user", "content": budgetLineFor(sh.budgetValue(), sh.chargedTime())})
+				map[string]any{"role": "user", "content": budgetLineMinutes(sh.budgetValue(), sh.chargedTime())})
 		}
 		event, err := selectionEvent(input, manifest, sh.measure)
 		if err != nil {
@@ -1443,11 +1439,9 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 		resp, err := tools.Deliver(input, "shape", sh.ev.Record, func() (*provider.Response, error) {
 			sh.requests++
 			sent := sh.ev.Millis()
-			sentAt := sh.ev.clock()
 			r, err := sh.client.Respond(dispatch.context(ctx), sh.s, req, call)
 			call.End(r, err)
 			sh.ev.ShaperModel(sent, sh.ev.Millis())
-			sh.modelTime = sh.ev.clock().Sub(sentAt)
 			return r, err
 		})
 		if err != nil {
@@ -1580,9 +1574,9 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 // the next round is announced. Invalid submissions in a row end it like the native shaper.
 func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome, *extSession, error) {
 	sh.externalReads = make(map[string]bool)
-	stable := sh.withRules(ShaperInstructions()) + "\n\n" + externalBriefFor(sh.budgetValue()) + "\n\n" + blocksText(blocks)
+	stable := sh.withRules(ShaperInstructions()) + "\n\n" + externalBriefMinutes(sh.budgetValue()) + "\n\n" + blocksText(blocks)
 	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
-		filepath.Join(sh.ev.Dir, "executor-shape"), sh.slug, sh.role, stable, budgetLineFor(sh.budgetValue(), sh.chargedTime()), shaperSubmitSchema(), sh.ev, sh.evidence,
+		filepath.Join(sh.ev.Dir, "executor-shape"), sh.slug, sh.role, stable, budgetLineMinutes(sh.budgetValue(), sh.chargedTime()), shaperSubmitSchema(), sh.ev, sh.evidence,
 		func(e map[string]any) {
 			if p := externalReadPath(sh.root, e); p != "" {
 				sh.externalReads[p] = true
@@ -1601,26 +1595,16 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 	defer func() { sh.ev.Record(x.summary()) }()
 	feedback := ""
 	feedbackText := ""
-	var last lastSubmission
 	repeats := readinessRepeats{}
 	for {
-		if sh.sinceStart() >= wallCeiling {
-			out, err := sh.handOver(ceilingStop(sh.budgetValue(), last, "", 0, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
-			return out, x, err
-		}
-		if budgetSpent(sh.budgetValue(), sh.chargedTime()) {
-			out, err := sh.handOver(budgetStop(sh.budgetValue(), last, "", 0, sh.chargedTime(), x.rounds, sh.timedAttempts, sh.ev.InstallTime(), sh.ev.StaticUnchargedTime()))
-			return out, x, err
-		}
 		if feedback != "" {
 			for _, line := range roundFeedbackLines(x.rounds, feedbackText) {
 				sh.s.Progress(line)
 			}
-			feedback = budgetLineFor(sh.budgetValue(), sh.chargedTime()) + "\n\n" + feedback
+			feedback = budgetLineMinutes(sh.budgetValue(), sh.chargedTime()) + "\n\n" + feedback
 		}
 		sh.s.Progress(fmt.Sprintf("kogen: shaping (external round %d, %d s)", x.rounds+1, sh.elapsed()))
 		clear(sh.externalReads)
-		roundStart := sh.ev.clock()
 		res, err := x.round(ctx, feedback)
 		if e, ok := sys.AsError(err); ok && e.Reason == "executor_round_limit" && sh.passed != nil {
 			out, err := sh.handOver(outcome{})
@@ -1629,7 +1613,6 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 		if err != nil {
 			return outcome{}, x, err
 		}
-		sh.modelTime = sh.ev.clock().Sub(roundStart)
 		if res.Ending != executor.EndFinish {
 			return outcome{}, x, executor.Fail(executor.ReasonProtocol, "the shaper ended its round without a submission")
 		}
@@ -1659,9 +1642,6 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 		case outPrecheck, outQuestionRefused:
 		case outBlocked, outQuestions, outReady:
 			return out, x, nil
-		}
-		if out.kind == outInvalid {
-			last = lastSubmission{kind: outInvalid, attempt: sh.submissions, gate: sh.lastGate, problems: sh.lastRefusal, earliest: sh.earliestLines()}
 		}
 		revision, err := CurrentRevision(sh.repo)
 		if err != nil {
@@ -1967,7 +1947,6 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 	if text, checked, err := sh.precheck(args); err != nil || checked {
 		return text, outcome{kind: outPrecheck}, err
 	}
-	checkStart := sh.ev.clock()
 	sh.submissions++
 	sh.packageKey, sh.unchangedOf, sh.unchanged = "", 0, false
 	sh.priorRefusal, sh.lastCounted, sh.sameOf = sh.lastCounted, nil, 0
@@ -1986,12 +1965,6 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 	if err == nil && out.kind == outObservations {
 		sh.unresolved = nil
 		sh.rememberPassed()
-	}
-	if sh.lastCounted != nil {
-		sh.timedAttempts = append(sh.timedAttempts, timedAttempt{
-			attempt: sh.submissions, gate: sh.lastCounted.gate, model: sh.modelTime,
-			check: sh.ev.clock().Sub(checkStart), remaining: sh.budgetValue() - sh.chargedTime(),
-		})
 	}
 	return text, out, err
 }

@@ -1,0 +1,141 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// TestShapeBudgetNoHardLimitHarness runs real shapings (fake clock, fake provider or fake external
+// session, no network) whose clock runs past the 15-minute budget and past 120 minutes, and writes
+// what a user or a log reader sees to the file named by SBNL_OUT.
+func TestShapeBudgetNoHardLimitHarness(t *testing.T) {
+	const name = "KOGEN_SHAPE_BUDGET_MINUTES"
+	w := responsesWire
+	setEnv := func(f *shpFx, value string) {
+		var env []string
+		for _, kv := range f.Env {
+			if !strings.HasPrefix(kv, name+"=") {
+				env = append(env, kv)
+			}
+		}
+		f.Env = append(env, name+"="+value)
+	}
+	timeLine := func(f *shpFx) string {
+		reqs := f.Prov.requests()
+		if len(reqs) < 2 {
+			return ""
+		}
+		line := ""
+		for _, l := range strings.Split(shpBody(reqs[1]), "\n") {
+			if strings.HasPrefix(l, "Time: ") {
+				line = l
+			}
+		}
+		return line
+	}
+	// observe is what the caller of Shape sees of one run.
+	observe := func(exit int, err error) map[string]any {
+		obs := map[string]any{"exit": exit, "error": "", "class": "", "reason": "", "detail": "", "lines": []string{}, "error_exit": 0}
+		if err == nil {
+			return obs
+		}
+		obs["error"] = err.Error()
+		if e, ok := sys.AsError(err); ok {
+			obs["error"] = e.Render()
+			obs["class"], obs["reason"], obs["detail"], obs["error_exit"] = e.Class, e.Reason, e.Detail, e.Exit
+			lines := []string{}
+			for _, l := range e.Lines {
+				lines = append(lines, strings.ReplaceAll(l, "\n", " "))
+			}
+			obs["lines"] = lines
+		}
+		return obs
+	}
+	out := map[string]any{}
+
+	// Native shaping whose clock moves `step` per provider request and which then submits a passing draft.
+	native := func(step time.Duration, value string) map[string]any {
+		f := budgetFx(t, step, w.readReadme("r1"), w.readReadme("r2"), w.shapeSubmit("ok", shpFiles()))
+		f.setReport("PASSED", 0)
+		if value != "" {
+			setEnv(f, value)
+		}
+		exit, err := f.shape("Add calc.is_even(n).")
+		obs := observe(exit, err)
+		obs["requests"] = len(f.Prov.requests())
+		obs["intent_written"] = f.exists(".kogen/intents/is-even/intent.md")
+		obs["time_line"] = timeLine(f)
+		return obs
+	}
+	out["past_native"] = native(16*time.Minute, "")
+	out["wall_native"] = native(130*time.Minute, "")
+
+	// External shaping: the first round uses up the 15-minute budget with a refused draft, the second submits a passing one.
+	{
+		f := newShpFx(t)
+		f.useExternalShape()
+		clock := &shpClock{t: time.Unix(1_800_000_000, 0)}
+		bad := map[string]any{"questions": []any{shpQuestion("Q?")}, "files": shpFiles()["files"]}
+		advance := func(d time.Duration, next func(int, string) (executor.RoundResult, error)) func(int, string) (executor.RoundResult, error) {
+			return func(n int, root string) (executor.RoundResult, error) {
+				clock.t = clock.t.Add(d)
+				return next(n, root)
+			}
+		}
+		review := result(map[string]any{"findings": []any{}, "environment": []any{}})
+		x := &shapeExec{t: t,
+			rounds: []func(int, string) (executor.RoundResult, error){
+				advance(20*time.Minute, result(bad)),
+				advance(time.Minute, result(shpFiles())),
+			},
+			contract: []func(int, string) (executor.RoundResult, error){review},
+		}
+		f.newSession()
+		exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug,
+			Request: "Add calc.is_even(n).", Client: f.Client, External: x.external(), Now: clock.now})
+		obs := observe(exit, err)
+		obs["rounds"] = len(x.inputs)
+		obs["intent_written"] = f.exists(".kogen/intents/is-even/intent.md")
+		out["past_external"] = obs
+	}
+
+	// Native shaping that keeps returning the same refused draft, 8 minutes per request: the budget is
+	// used up after two requests, the third refusal is the same one.
+	{
+		bad := func(id string) shpStep {
+			return w.shapeSubmit(id, map[string]any{"files": []any{map[string]any{"path": "bad.go", "content": "package main\n"}}})
+		}
+		f := budgetFx(t, 8*time.Minute, bad("a"), bad("b"), bad("c"), bad("d"), bad("e"))
+		exit, err := f.shape("Bound shaping.")
+		obs := observe(exit, err)
+		obs["requests"] = len(f.Prov.requests())
+		out["repeated"] = obs
+	}
+
+	// The budget variable.
+	for _, v := range []string{"2", "90", "0", "abc"} {
+		f := budgetFx(t, 10*time.Second, w.readReadme("r1"), w.readReadme("r2"), w.shapeSubmit("ok", shpFiles()))
+		f.setReport("PASSED", 0)
+		setEnv(f, v)
+		exit, err := f.shape("Add calc.is_even(n).")
+		obs := observe(exit, err)
+		obs["requests"] = len(f.Prov.requests())
+		obs["time_line"] = timeLine(f)
+		out["value_"+v] = obs
+	}
+
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SBNL_OUT"), b, 0o666); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -3,11 +3,12 @@ package shape
 import (
 	"context"
 	"fmt"
-	"github.com/KogenAI/kogen-executor/executor"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/KogenAI/kogen-executor/executor"
 )
 
 // stepClock is a clock that moves by a fixed step on every provider request the fixture serves.
@@ -71,40 +72,19 @@ func TestBudgetLineOnEveryNativeRequest(t *testing.T) {
 	}
 }
 
-func TestBudgetEndsBeforeTheNextRequest(t *testing.T) {
-	w := responsesWire
-	steps := make([]shpStep, 10)
-	for i := range steps {
-		steps[i] = w.readReadme(fmt.Sprint("r", i))
+func TestBudgetTargetDoesNotStopNextRequest(t *testing.T) {
+	for _, step := range []time.Duration{15 * time.Minute, 130 * time.Minute} {
+		t.Run(step.String(), func(t *testing.T) {
+			w := responsesWire
+			f := budgetFx(t, step, w.readReadme("r1"), w.shapeSubmit("ok", shpFiles()))
+			f.setReport("PASSED", 0)
+			if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
+				t.Fatalf("exit %d: %v", exit, err)
+			}
+			shpEq(t, "requests", len(f.Prov.requests()), 2)
+			shpContains(t, "second request", shpBody(f.Prov.requests()[1]), budgetLine(step))
+		})
 	}
-	f := budgetFx(t, 5*time.Minute, steps...)
-	exit, err := f.shape("Bound shaping.")
-	e := shpWantError(t, err, "shape", "invalid_output", "15-minute", 1)
-	shpEq(t, "exit", exit, 1)
-	shpEq(t, "requests", len(f.Prov.requests()), 3)
-	text := fmt.Sprint(e.Detail, "\n", strings.Join(e.Lines, "\n"))
-	for _, want := range []string{"15 min elapsed", "3 requests", budgetFigureLine} {
-		shpContains(t, "message", text, want)
-	}
-	if strings.Contains(text, "attempt ") {
-		t.Fatalf("no submission was refused, so no attempt is listed:\n%s", text)
-	}
-	counts := shpNamed(f.events(), "shaping_turn_counts")
-	shpEq(t, "requests", counts[0]["requests"], any(float64(3)))
-	shpEq(t, "elapsed", counts[0]["elapsed_seconds"], any(float64(900)))
-	shapeAbsent(t, f)
-}
-
-func TestBudgetStopNamesTheLastRefusal(t *testing.T) {
-	w := responsesWire
-	both := map[string]any{"questions": []any{shpQuestion("Q?")}, "files": shpFiles()["files"]}
-	f := budgetFx(t, 8*time.Minute, w.shapeSubmit("bad", both), w.readReadme("r"), w.readReadme("r2"))
-	_, err := f.shape("Bound shaping.")
-	e := shpWantError(t, err, "shape", "invalid_output", "15-minute", 1)
-	text := fmt.Sprint(e.Detail, "\n", strings.Join(e.Lines, "\n"))
-	shpContains(t, "message", text, "2 requests")
-	shpContains(t, "message", text, "last refusal")
-	shpEq(t, "requests", len(f.Prov.requests()), 2)
 }
 
 func TestBudgetLetsTheInFlightRequestFinish(t *testing.T) {
@@ -116,36 +96,8 @@ func TestBudgetLetsTheInFlightRequestFinish(t *testing.T) {
 	}
 }
 
-func TestBudgetEndsTheExternalShapingBeforeTheNextRound(t *testing.T) {
-	parallel(t)
-	f := newShpFx(t)
-	f.useExternalShape()
-	clock := &shpClock{t: time.Unix(1_800_000_000, 0)}
-	bad := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/model.qnt", "content": "module m {}\n"}}}
-	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
-		func(n int, root string) (executor.RoundResult, error) {
-			clock.t = clock.t.Add(16 * time.Minute)
-			return result(bad)(n, root)
-		},
-		result(shpFiles()),
-	}}
-	f.newSession()
-	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug,
-		Request: "Add calc.is_even(n).", Client: f.Client, External: x.external(), Now: clock.now})
-	e := shpWantError(t, err, "shape", "invalid_output", "15-minute", 1)
-	shpEq(t, "exit", exit, 1)
-	shpEq(t, "rounds", len(x.inputs), 1)
-	lines := strings.Join(e.Lines, "\n")
-	shpContains(t, "message", lines, "last refusal")
-	shpContains(t, "message", lines, budgetFigureLine)
-	// The round took 960 s of the 900 s budget: the remaining budget is never below 0.
-	shpContains(t, "message", lines, "attempt 1: gate ")
-	shpContains(t, "message", lines, ", model request 960 s, Kogen checks 0 s, 0 s remaining")
-}
-
-// TestBudgetStopHandsOverTheLastCheckedPackage: a last submission that was checked without a gate
-// refusal and ran past the budget is handed to Build as ready with its open observations.
-func TestBudgetStopHandsOverTheLastCheckedPackage(t *testing.T) {
+// A checked package with open observations can still be handed to Build past the target.
+func TestBudgetTargetHandsOverTheLastCheckedPackage(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t)
 	f.useExternalShape()
@@ -184,9 +136,6 @@ func TestBudgetStopHandsOverTheLastCheckedPackage(t *testing.T) {
 		t.Fatal("the handed-over package has no provenance")
 	}
 }
-
-// budgetFigureLine is the refusal line that states the shaping budget and names the other budget.
-const budgetFigureLine = "shaping budget: 900 s (15 min, wall-clock for the whole shaping, all rounds; the response_budget event is the separate limit on one provider response wait)"
 
 // withBudgetEnv sets KOGEN_SHAPE_BUDGET_MINUTES in the fixture's session environment; nil unsets it.
 func withBudgetEnv(f *shpFx, value *string) {
@@ -231,7 +180,7 @@ func TestBudgetEnvSetsTimeLineAndEvent(t *testing.T) {
 		name    string
 		value   *string
 		minutes int
-	}{{"unset", nil, 15}, {"empty", budgetValue(""), 15}, {"25", budgetValue("25"), 25}, {"5", budgetValue("5"), 5}, {"45", budgetValue("45"), 45}} {
+	}{{"unset", nil, 15}, {"empty", budgetValue(""), 15}, {"1", budgetValue("1"), 1}, {"2", budgetValue("2"), 2}, {"25", budgetValue("25"), 25}, {"4", budgetValue("4"), 4}, {"5", budgetValue("5"), 5}, {"45", budgetValue("45"), 45}, {"46", budgetValue("46"), 46}, {"90", budgetValue("90"), 90}} {
 		t.Run(c.name, func(t *testing.T) {
 			f, exit, err := budgetRun(t, c.value)
 			if err != nil || exit != 0 {
@@ -246,33 +195,12 @@ func TestBudgetEnvSetsTimeLineAndEvent(t *testing.T) {
 	}
 }
 
-func TestBudgetEnvSpentBoundary(t *testing.T) {
-	parallel(t)
-	requests := func(value *string, seconds int) int {
-		steps := make([]shpStep, 10)
-		for i := range steps {
-			steps[i] = responsesWire.readReadme(fmt.Sprint("r", i))
-		}
-		f := budgetFx(t, time.Duration(seconds)*time.Second, steps...)
-		withBudgetEnv(f, value)
-		f.shape("Bound shaping.")
-		return len(f.Prov.requests())
-	}
-	for _, c := range []struct {
-		value *string
-		secs  int
-		spent bool
-	}{{nil, 899, false}, {nil, 900, true}, {budgetValue("25"), 900, false}, {budgetValue("25"), 1499, false}, {budgetValue("25"), 1500, true}} {
-		shpEq(t, fmt.Sprintf("spent at %d s", c.secs), requests(c.value, c.secs) == 1, c.spent)
-	}
-}
-
 func TestBudgetEnvRefusesBadValuesBeforeAnyRequest(t *testing.T) {
 	parallel(t)
-	for _, v := range []string{"46", "4", "0", "-5", "abc", "25.5", " 25", "25 ", "+25", "1000000000000000000000"} {
+	for _, v := range []string{"0", "-5", "abc", "25.5", " 25", "25 ", "+25"} {
 		t.Run(v, func(t *testing.T) {
 			f, exit, err := budgetRun(t, budgetValue(v))
-			e := shpWantError(t, err, "environment", "shape_budget", "shape budget must be a whole number of minutes from 5 to 45", 3)
+			e := shpWantError(t, err, "environment", "shape_budget", "shape budget must be a positive whole number of minutes", 3)
 			shpEq(t, "exit", exit, 3)
 			shpEq(t, "class", e.Class, "environment")
 			shpEq(t, "requests", len(f.Prov.requests()), 0)
@@ -292,4 +220,12 @@ func TestBudgetEnvIsNotSharedBetweenShapings(t *testing.T) {
 		t.Fatal(err)
 	}
 	shpContains(t, "unset", budgetSecondLine(g), "of the 15-minute shaping budget.")
+}
+
+func TestBudgetEnvAcceptsArbitraryPositiveMinutes(t *testing.T) {
+	f, exit, err := budgetRun(t, budgetValue("1000000000000000000000"))
+	if err != nil || exit != 0 {
+		t.Fatalf("exit %d: %v", exit, err)
+	}
+	shpEq(t, "time line", budgetSecondLine(f), "Time: 0 min 10 s elapsed, 999999999999999999999 min 50 s remaining of the 1000000000000000000000-minute shaping budget.")
 }
