@@ -3,6 +3,7 @@ package shape
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -53,6 +54,17 @@ func evidenceFail(reason, detail string) error {
 	return sys.Fail("shape", "evidence_"+reason, detail, 1)
 }
 
+// readEvidenceBounded reads one extra byte to distinguish an exact-limit input
+// from an oversized one without consuming the remaining payload.
+func readEvidenceBounded(path string, limit int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, int64(limit)+1))
+}
+
 // verifyEvidenceManifest verifies the attachment after the checkout is located and before
 // provider authentication or any model call. Both inputs are given or neither; the manifest
 // must resolve inside .kogen/local/ of the checkout. nil, nil means no attachment.
@@ -95,7 +107,7 @@ func verifyEvidenceManifest(root, manifest, expected string) (*evidenceAttachmen
 	if !info.Mode().IsRegular() {
 		return nil, evidenceFail("missing_manifest", rel+" is not a regular file; restage the manifest as one")
 	}
-	data, err := os.ReadFile(abs)
+	data, err := readEvidenceBounded(abs, evidenceManifestMaxBytes)
 	if err != nil {
 		return nil, evidenceFail("missing_manifest", rel+" cannot be read; restage the manifest and bind its exact SHA-256")
 	}
@@ -182,7 +194,7 @@ func verifyEvidenceFile(dir, key, digest string) (evidenceFile, error) {
 			return evidenceFile{}, evidenceFail("not_regular", key+" is not a regular file; restage it as one")
 		}
 	}
-	data, err := os.ReadFile(cur)
+	data, err := readEvidenceBounded(cur, evidenceFileMaxBytes)
 	if err != nil {
 		return evidenceFile{}, evidenceFail("missing_file", key+" cannot be read; restage the bundle")
 	}
