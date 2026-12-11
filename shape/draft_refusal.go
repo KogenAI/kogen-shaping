@@ -180,7 +180,19 @@ func draftFiles(root, slug string, extra []string) []string {
 }
 
 func draftDiagnostic(root, slug, reason, detail string, exit int, problems, extra []string) error {
-	if reason == "not_ready" {
+	undefinedStep := false
+	if len(problems) > 0 && problems[0] == "Refusing check: step_selfcheck" {
+		for _, p := range problems[1:] {
+			if strings.HasPrefix(p, "earliest unresolved refusal ") {
+				break
+			}
+			if strings.HasPrefix(p, "acceptance.feature line ") && strings.Contains(p, ": undefined step: ") {
+				undefinedStep = true
+				break
+			}
+		}
+	}
+	if reason == "not_ready" && !undefinedStep {
 		reason = "no_progress"
 		detail = "the draft repeats the same refusal for an unchanged statement or problem: " + strings.Join(problems, "; ")
 	}

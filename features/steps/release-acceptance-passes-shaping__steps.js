@@ -1,0 +1,13 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {Given,When,Then} = require('@cucumber/cucumber');
+const driver = require('./release-acceptance-passes-shaping__driver/run.js');
+const P = 'release-acceptance-passes-shaping: ';
+Given(P+'the local scripted Shape observer is available',function(){ assert.ok(fs.existsSync(driver.harness)); });
+When(P+'the release fixture and an unchanged contradictory decision are shaped', {timeout:115000},function(){ this.observation=driver.run(); });
+Then(P+'the mixed fixture returns not ready with {string}',function(line){ driver.notReady(this.observation.mixed,line); });
+Then(P+'approval of the mixed draft is refused with {string}',function(line){ driver.approval(this.observation.mixed,line); });
+Then(P+'the plain undefined fixture returns not ready with {string}',function(line){ driver.notReady(this.observation.plain,line); });
+Then(P+'approval of the plain draft is refused with {string}',function(line){ driver.approval(this.observation.plain,line); });
+Then(P+'the unchanged contradictory decision returns no progress',function(){ driver.repeat(this.observation.repeat); });

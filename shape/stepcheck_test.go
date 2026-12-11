@@ -53,7 +53,7 @@ Then('is-even: the fixture bytes are unchanged', function () {
 		Client: f.Client,
 	})
 	shpEq(t, "exit", exit, 1)
-	problem := shpWantError(t, err, "intent", "no_progress", "", 1)
+	problem := shpWantError(t, err, "intent", "not_ready", "", 1)
 	shpContains(t, "failed Outline row", strings.Join(problem.Lines, "\n"), `undefined step: Given is-even: a home folder whose ChatGPT credential file contains "{"client_id":" (Examples row line 9)`)
 	shpContains(t, "repair hint", strings.Join(problem.Lines, "\n"), "Escape inner quotes inside the {string} argument")
 	refused := shpNamed(f.events(), "submission_refused")
